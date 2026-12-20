@@ -1,0 +1,29 @@
+{
+  "name": "@upstairs/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./mcp": "./src/mcp/index.ts",
+    "./floors": "./src/floors.ts",
+    "./models": "./src/models.ts",
+    "./checks": "./src/checks/index.ts",
+    "./store": "./src/mcp/store-entry.ts",
+    "./brief": "./src/brief.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  }
+}

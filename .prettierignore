@@ -1,0 +1,7 @@
+node_modules
+dist
+pnpm-lock.yaml
+README.md
+.tmp
+# Test fixtures: their bytes are hashed and parsed by core, so prettier must not rewrite them.
+packages/core/test/fixtures

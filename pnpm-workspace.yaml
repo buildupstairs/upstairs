@@ -1,0 +1,7 @@
+packages:
+  - "packages/core"
+  - "packages/cli"
+  - "packages/templates"
+allowBuilds:
+  esbuild: true
+minimumReleaseAge: 1440

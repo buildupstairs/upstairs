@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build and test output
+dist/
+coverage/
+*.tsbuildinfo
+.tmp/
+
+# env and secrets
+.env
+.env.*
+
+# logs and OS files
+*.log
+.DS_Store
+Thumbs.db

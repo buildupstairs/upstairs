@@ -1,0 +1,52 @@
+{
+  "name": "upstairs",
+  "version": "0.1.0",
+  "description": "Run your company from upstairs.",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "ai-agents",
+    "coding-agent",
+    "founders",
+    "startup",
+    "team",
+    "weekly-plan",
+    "cli"
+  ],
+  "homepage": "https://buildupstairs.com",
+  "bugs": {
+    "url": "https://github.com/buildupstairs/upstairs/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/buildupstairs/upstairs.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "bin": {
+    "upstairs": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": "^20.15.0 || >=22.2.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:inspector": "pnpm run build && vitest run --config vitest.inspector.config.mts",
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "prepack": "node build.mjs --release"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/node": "24.19.1",
+    "@upstairs/core": "workspace:*",
+    "@upstairs/templates": "workspace:*",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.3",
+    "vitest": "5.0.3",
+    "zod": "4.6.7"
+  }
+}
