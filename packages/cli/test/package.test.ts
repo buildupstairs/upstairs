@@ -28,6 +28,12 @@ function sections(text: string): { npmPage: string; setup: string } {
 }
 
 describe("the npm package", () => {
+  it("never takes a version npm has seen: 0.1.0 was published under this name in 2024 and withdrawn", () => {
+    // npm refuses any version once used, even after an unpublish (registry time: 2024-07-02).
+    expect(["0.0.0-stage", "0.0.1", "0.1.0"]).not.toContain(pkg.version);
+    expect(pkg.version).toBe("0.1.1");
+  });
+
   it("has the publishing basics", () => {
     expect(pkg.name).toBe("upstairs");
     expect(pkg.license).toBe("MIT");
