@@ -15,7 +15,7 @@ import {
   type ParkedIdea,
 } from "@upstairs/core";
 import { copy } from "../copy.ts";
-import { readCredentials, serverOrigin } from "../credentials.ts";
+import { readCredentials, serverOrigin, signIns, type Credential } from "../credentials.ts";
 import {
   deskRoot,
   dropJournal,
@@ -36,6 +36,7 @@ import {
 } from "../folder-write.ts";
 import type { Io } from "../io.ts";
 import { syncAfterWrite } from "../sync/after-write.ts";
+import { folderOwner, ownSignIn } from "../sync/bound.ts";
 import { oneLine } from "../text.ts";
 
 // `npx upstairs desk` (call 363, decision 208): the open cards of upstairs/desk.md, newest
@@ -337,14 +338,22 @@ async function undoOnDesk(
   if (!(await reachedDesk(root, id))) return undefined;
   const origin = serverOrigin(io.env);
   if (origin === undefined) return undefined;
-  let credential;
+  let list: Credential[];
   try {
     const read = await readCredentials(io.env);
-    credential = read.ok ? read.servers[origin] : undefined;
+    list = read.ok ? signIns(read, origin) : [];
   } catch {
     return undefined;
   }
-  if (credential === undefined) return undefined;
+  if (list.length === 0) return undefined;
+  // The same code can be another company's card: only the folder's own Desk takes it back.
+  const owner = await folderOwner(root);
+  const credential = ownSignIn(owner, list);
+  if (credential === undefined) {
+    const line =
+      owner.kind === "company" ? copy.sync.otherCompany(undefined) : copy.sync.ownerUnknown;
+    return { kind: "refused", work: refused(line) };
+  }
 
   const code = card.after.code;
   const currentCard = now.cards.find((c) => c.code === code);

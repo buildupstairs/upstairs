@@ -103,7 +103,7 @@ describe("folder", () => {
   it("keeps loading when one file is broken", async () => {
     const root = await copyFixture();
     const path = join(root, "upstairs/agents/juno.md");
-    await writeFile(path, (await readFile(path, "utf8")).replace("schedule:", "schedulee:"));
+    await writeFile(path, (await readFile(path, "utf8")).replace("room: growth", "room: attic"));
     const { folder, issues } = await loadFolder(root);
     expect(folder.company).toBeDefined();
     expect(folder.plan).toBeDefined();
@@ -192,6 +192,21 @@ describe("folder", () => {
       { path: "upstairs/desk.md", message: "G07: plan item P9 is not in plan.md" },
     ]);
   });
+
+  it.each(["done", "dismissed"])(
+    "leaves a %s card alone when its plan item went with the last week",
+    async (status) => {
+      const root = await copyFixture();
+      const path = join(root, "upstairs/desk.md");
+      const text = await readFile(path, "utf8");
+      const closed = text
+        .replace("plan_item: P1", "plan_item: P9")
+        .replace("status: open", `status: ${status}`);
+      expect(closed).toContain(`status: ${status}`);
+      await writeFile(path, closed);
+      expect(await validateFolder(root)).toEqual([]);
+    },
+  );
 
   it("ignores files that are not Markdown", async () => {
     const root = await copyFixture();

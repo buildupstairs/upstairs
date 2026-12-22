@@ -220,6 +220,21 @@ function journalProblem(error: unknown): string {
 }
 
 /**
+ * Brings the generated files up to date after a decision of the founder's, signed in or not, so
+ * a tool that reads AGENTS.md alone sees it. Only where upstairs has its section already; the
+ * change itself stands whatever happens here, so a failure is one line.
+ */
+async function updateAgents(root: string, io: Io): Promise<void> {
+  try {
+    const { generate, readAgentsSection } = await import("./generate.ts");
+    const agents = await readAgentsSection(root);
+    if (agents.kind === "file" && agents.section !== undefined) await generate(root, io);
+  } catch {
+    io.err(copy.sync.agentsNotUpdated);
+  }
+}
+
+/**
  * Runs `work` on the logs under the folder's lock and writes what it returns, then prints its
  * lines, syncs when this device is signed in, and returns the exit code. A signed-in device
  * prints the work's `syncedHint` instead of the undo hint, when it has one. Under the lock, the old
@@ -282,6 +297,7 @@ export async function editLogs(
     printIssues(io, done.issues);
     return 1;
   }
+  if (done.writes.some(([name]) => name === "decisions.md")) await updateAgents(root, io);
   if (unkept !== undefined) {
     // The change landed, so its lines stand; only the undo is not there.
     for (const line of done.out) if (line !== copy.desk.undoHint) io.out(line);

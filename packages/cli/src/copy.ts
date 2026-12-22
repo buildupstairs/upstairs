@@ -1,6 +1,6 @@
 // Every string the CLI prints. Follows the writing rules of the writing-rules skill.
 
-import { FLOOR_NAMES, LIMITS } from "@upstairs/core";
+import { FLOOR_NAMES, LIMITS, type PlanTool } from "@upstairs/core";
 import type { SizeLimit } from "./skill-folder.ts";
 
 /** The commands that add `upstairs mcp` to a tool, once per machine (P2c). */
@@ -47,6 +47,18 @@ const sizeOver = (bytes: number, limit: number): string => {
   return mb > limit / 1_000_000 ? `${mb} MB` : `more than ${size(limit)}`;
 };
 
+/**
+ * A plan item's tool as setup text names it (plan shares per tool, founder 2026-12-21): the
+ * product, as the connection labels name them; "other" is any other tool.
+ */
+export const TOOL_NAMES: Readonly<Record<PlanTool, string>> = Object.freeze({
+  claude: "Claude",
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  chatgpt: "ChatGPT",
+  other: "another tool",
+});
+
 /** "A", "A and B", "A, B and C". */
 const listOf = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -70,8 +82,8 @@ export const copy = {
     "  status                       Show the week's plan, which tools read it, the team and your desk.",
     "  doctor                       Check upstairs/ and the generated files.",
     "  mcp [--root <folder>]        Serve upstairs/ to your AI tools over MCP.",
-    "  login                        Sign in this device so it can sync with your Desk.",
-    "  logout                       Sign out this device.",
+    "  login [--another]            Sign in this device so it can sync with your Desk.",
+    "  logout [--all]               Sign out this device.",
     "  sync                         Sync upstairs/ with your Desk.",
     "  desk                         List your open cards, close one or undo your last change.",
     "  parked                       List your parked ideas, then keep, drop or plan one.",
@@ -171,7 +183,10 @@ export const copy = {
       "Signed in on this device. Run npx upstairs sync to sync your files with your Desk.",
     // The host, as logout names it (ruling R4).
     already: (host: string): string =>
-      `This device is signed in to ${host} already. Run npx upstairs logout first to sign in again.`,
+      `This device is signed in to ${host} already. For another company's account, run npx upstairs login --another. To sign in again, run npx upstairs logout first.`,
+    // Two companies on one computer. Not yet reviewed by Brand.
+    forThisFolder:
+      "This device is signed in to another company than this folder's. Sign in with this folder's company now: in your browser, use its account. Your other sign-in stays.",
     denied: "You denied this device, so it is not signed in. Run npx upstairs login to try again.",
     expired:
       "The code expired before you allowed this device. Run npx upstairs login for a new code.",
@@ -454,6 +469,8 @@ export const copy = {
     // import can change (ruling R4).
     done: (host: string): string => `Signed out of ${host} on this device.`,
     notSignedIn: (host: string): string => `This device is not signed in to ${host}.`,
+    which: (host: string, count: number): string =>
+      `This device is signed in to ${count} companies on ${host}. Run npx upstairs logout in the folder of the one to sign out, or npx upstairs logout --all.`,
     localOnly: "upstairs deleted the token on this device.",
     serverCopyStays: (host: string, devicesUrl: string): string =>
       `upstairs could not reach ${host}, so the token still works there until you sign out this device on ${devicesUrl}.`,
@@ -536,6 +553,25 @@ export const copy = {
       "Some fields are too long or hold characters your Desk cannot store, so upstairs did not sync. Fix the fields below, then run npx upstairs sync again.",
     noCompany:
       "No company yet, so there is nothing to sync. Ask your coding agent to run the upstairs-interview skill.",
+    // Two companies on one computer. Not yet reviewed by Brand.
+    otherCompany: (desk: string | undefined): string =>
+      `This folder belongs to another company than the one this device is signed in to${desk === undefined ? "" : ` (${desk})`}, so upstairs did not sync and changed nothing. To sync this folder, run npx upstairs login in it with its own company's account; your other sign-in stays.`,
+    otherName: (file: string, desk: string): string =>
+      `upstairs/company.md is about ${file}, but this device is signed in to ${desk}, so upstairs did not sync and changed nothing. If they are two companies, run npx upstairs login --another with ${file}'s account. If they are one, write the name ${desk} in upstairs/company.md, then run npx upstairs sync.`,
+    otherServer: (from: string, host: string): string =>
+      `This folder syncs with ${from}, not with ${host}, so upstairs did not sync and changed nothing. To connect it to ${host} instead, delete its .upstairs folder, then run npx upstairs sync.`,
+    ownerUnknown:
+      "upstairs cannot read in .upstairs/sync.json which company this folder syncs with, so it did not sync and changed nothing. Delete the folder .upstairs, then run npx upstairs sync: it goes by the name in upstairs/company.md.",
+    noFileName:
+      "This folder was never synced, and it has no upstairs/company.md that names its company, so upstairs did not sync and changed nothing. Bring company.md back, then run npx upstairs sync.",
+    noDeskName:
+      "This folder was never synced, and your Desk has no company name yet to compare it with, so upstairs did not sync and changed nothing. Sync the folder you set the company up in first.",
+    whichCompany: (count: number): string =>
+      `This folder was never synced, and upstairs cannot tell which of your ${count} companies it belongs to, so it did not sync and changed nothing. Run npx upstairs logout --all, then npx upstairs login with this folder's company, then npx upstairs sync. After that, npx upstairs login --another brings the others back.`,
+    neverSynced:
+      "This folder was never synced. Run npx upstairs sync in it once to connect it to your Desk.",
+    agentsNotUpdated:
+      "AGENTS.md does not have this change yet. Run npx upstairs team apply to see why.",
     generatedFailed:
       "Synced, but the generated files are not up to date. Run npx upstairs team apply to see why.",
     // One line on stderr in upstairs mcp's server log; a tool call never fails for it (call 358).
@@ -715,6 +751,9 @@ export const copy = {
     item: (done: boolean, id: string, text: string): string =>
       `${done ? "[x]" : "[ ]"} ${id} ${text}`,
     noItems: "The plan has no items yet.",
+    // Each tool's part of the plan, in PLAN_TOOLS' order; only when an item names a tool.
+    parts: (parts: readonly (readonly [PlanTool, readonly string[]])[]): string =>
+      `Parts: ${parts.map(([tool, ids]) => `${TOOL_NAMES[tool]} ${ids.join(", ")}`).join(" · ")}`,
     teamHeading: "Team",
     member: (name: string, role: string, goal: string): string => `  ${name} (${role}): ${goal}`,
     noTeam:
@@ -853,6 +892,12 @@ export const copy = {
     // A note, not a problem: the file syncs fine, the cloud just never runs the line (D1).
     badSchedule: (slug: string, path: string, schedule: string): string =>
       `${slug} will not run in the cloud: ${path} has the schedule "${schedule}", which upstairs cannot read. Write it like "weekdays 09:00" or "mon,wed 09:00, 14:00" in ${path}.`,
+    // 0.1.2: keys this version does not know, in the plan (`id`: at that item) or in an agent file,
+    // stay in the file; a note, not a problem. A misspelt optional field reads the same way.
+    unknownFields: (path: string, id: string | undefined, keys: readonly string[]): string => {
+      const one = keys.length === 1;
+      return `${path}${id === undefined ? "" : `: ${id}`} has ${one ? "a field" : "fields"} this version of upstairs does not know (${keys.join(", ")}). upstairs keeps ${one ? "it" : "them"} in your file and does not use ${one ? "it" : "them"}. Check the spelling. If a newer upstairs wrote ${one ? "it" : "them"}, update with npx upstairs@latest.`;
+    },
     // A note, not a problem: the next write of a server replaces the lock.
     staleLock: (path: string): string =>
       `${path} is left from an Upstairs server that stopped. The next write replaces it, and you can delete it.`,
@@ -929,11 +974,24 @@ export const copy = {
       "This project uses Upstairs. Read `upstairs/company.md` and `upstairs/plan.md` before you start a task.",
     company: (name: string, offer: string): string =>
       offer === "" ? `Company: ${name}` : `Company: ${name}. Offer: ${offer}`,
+    // Row 2 of the plan to 2027-01-19. Not yet reviewed by Brand.
+    decisionsHeading:
+      "Decisions the founder confirmed, newest first. When the plan, a task or a file disagrees with one, the decision applies. Of two decisions that disagree, the newer one applies:",
+    decision: (id: string, date: string, text: string): string => `- ${id} (${date}): ${text}`,
+    olderDecisions: (count: number): string =>
+      `${count === 1 ? "1 older confirmed decision is" : `${count} older confirmed decisions are`} in \`upstairs/decisions.md\`.`,
+    // Not which one wins: whether a click beats what a tool heard later is the founder's to say
+    // (row 6 of the plan to 2027-01-19); until then the newer one applies (decision 207).
+    unconfirmed:
+      "Other entries in `upstairs/decisions.md` are not confirmed by the founder on the Desk or in the terminal. When a newer one disagrees with a decision above, ask the founder which applies before you act on either.",
+    cutDecision: " (cut, in full in `upstairs/decisions.md`)",
     planHeading: (weekStart: string): string =>
       `This week's plan, the week of ${weekStart}, from \`upstairs/plan.md\`:`,
     planMissing: "`upstairs/plan.md` holds no plan yet.",
     noOpenItems: "- The plan has no open items.",
-    planItem: (id: string, text: string): string => `- ${id}: ${text}`,
+    // An item with a tool names whose part it is, so each tool can take its own (option A).
+    planItem: (id: string, text: string, tool?: PlanTool): string =>
+      tool === undefined ? `- ${id}: ${text}` : `- ${id}: ${text} (part for ${TOOL_NAMES[tool]})`,
     teamHeading: "The team, one file per agent in `upstairs/agents/`:",
     teamMember: (name: string, role: string, goal: string, path: string): string =>
       `- ${name} (${role}): ${goal} (\`${path}\`)`,
@@ -1009,7 +1067,6 @@ export const copy = {
     weekHeading: "## This week",
     goal: (goal: string): string => `- Goal: ${goal}`,
     metric: (key: string, source: string): string => `- Metric: \`${key}\` from ${source}`,
-    budget: (eur: number): string => `- Budget: €${eur} a month`,
     codingToolBudget: (runs: number): string =>
       `- Budget: about ${runs === 1 ? "1 run" : `${runs} runs`} a week in your coding tool, on that tool's plan`,
     ownToolBudget: (runs: number): string =>

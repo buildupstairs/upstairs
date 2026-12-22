@@ -1,10 +1,10 @@
-import type { Agent } from "../agent.ts";
+import { type Agent, wireAgent } from "../agent.ts";
 import type { Company } from "../company.ts";
 import type { Decision } from "../decisions.ts";
 import type { DeskCard } from "../desk.ts";
 import type { MemoryFile } from "../memory.ts";
 import type { ParkedIdea } from "../parked.ts";
-import type { Plan, PlanItem } from "../plan.ts";
+import { type Plan, type PlanItem, wireItem } from "../plan.ts";
 import type { Run } from "../runs.ts";
 
 /**
@@ -23,8 +23,8 @@ export type SyncedState = {
   runs: Run[];
 };
 
-/** The plan without its items: each item is a record of its own. */
-export type PlanHeader = Omit<Plan, "items">;
+/** The plan without its items, each a record of its own, and without its file's unknown keys. */
+export type PlanHeader = Omit<Plan, "items" | "unknown">;
 
 /**
  * One record of a state, by its identity. The key names the file and the
@@ -65,7 +65,7 @@ export const recordKey = {
 } as const;
 
 export function planHeader(plan: Plan): PlanHeader {
-  const { items: _items, ...header } = plan;
+  const { items: _items, unknown: _unknown, ...header } = plan;
   return header;
 }
 
@@ -81,11 +81,13 @@ export function stateRecords(state: SyncedState): SyncRecord[] {
         kind: "plan_item",
         key: recordKey.planItem(week, item.id),
         week_start: week,
-        value: item,
+        // The database's fields only: `tool` and unknown keys stay in the file (mergePlan).
+        value: wireItem(item),
       });
     }
   }
-  for (const a of state.agents) out.push({ kind: "agent", key: recordKey.agent(a.slug), value: a });
+  for (const a of state.agents)
+    out.push({ kind: "agent", key: recordKey.agent(a.slug), value: wireAgent(a) });
   for (const m of state.memory)
     out.push({ kind: "memory", key: recordKey.memory(m.slug), value: m });
   for (const d of state.decisions) {

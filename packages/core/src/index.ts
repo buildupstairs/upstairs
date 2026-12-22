@@ -19,6 +19,7 @@ export * from "./bounds.ts";
 export * from "./sync-conflicts.ts";
 export * from "./sync/records.ts";
 export * from "./sync/merge.ts";
+export * from "./sync/misspelt.ts";
 export * from "./sync/state.ts";
 export * from "./sync/wire.ts";
 export * from "./sync/identity.ts";

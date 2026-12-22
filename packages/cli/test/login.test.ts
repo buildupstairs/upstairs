@@ -377,7 +377,7 @@ describe("the commands", () => {
     const io = makeIo("/");
     expect(await run(["--help"], io)).toBe(0);
     const text = io.stdout.join("\n");
-    expect(text).toMatch(/^ {2}login {2,}/m);
-    expect(text).toMatch(/^ {2}logout {2,}/m);
+    expect(text).toMatch(/^ {2}login \[--another\] {2,}/m);
+    expect(text).toMatch(/^ {2}logout \[--all\] {2,}/m);
   });
 });

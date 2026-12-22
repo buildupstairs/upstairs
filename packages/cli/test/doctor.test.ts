@@ -470,6 +470,16 @@ describe("upstairs doctor", () => {
     );
   });
 
+  it("finds no problem in a done card after a change of week", async () => {
+    const root = await lumenRepo();
+    const before = await doctor(root);
+    await edit(root, "upstairs/desk.md", "plan_item: P1", "plan_item: P9");
+    await edit(root, "upstairs/desk.md", "status: open", "status: done");
+    const { code, lines } = await doctor(root);
+    expect(problems(lines)).toEqual(problems(before.lines));
+    expect(code).toBe(before.code);
+  });
+
   it("names a list entry in plain words, not as tools.0", async () => {
     const root = await lumenRepo();
     await edit(root, "upstairs/company.md", "  - github", "  - 5");

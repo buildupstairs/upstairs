@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  PLAN_TOOLS,
   FOLDER,
   loadFolder,
   parseSyncFile,
@@ -55,6 +56,12 @@ function weekLines(folder: Partial<CompanyFolder>, io: Io): string[] {
     lines.push(earlier ? s.oldWeek(plan.week_start) : s.week(plan.week_start));
     if (plan.items.length === 0) lines.push(s.noItems);
     for (const item of plan.items) lines.push(s.item(item.done, item.id, oneLine(item.text)));
+    // Each tool's part of the plan (option A): open items only, in PLAN_TOOLS' order.
+    const parts = PLAN_TOOLS.flatMap((tool) => {
+      const ids = plan.items.filter((i) => !i.done && i.tool === tool).map((i) => oneLine(i.id));
+      return ids.length === 0 ? [] : [[tool, ids] as const];
+    });
+    if (parts.length > 0) lines.push(s.parts(parts));
   }
   return lines;
 }

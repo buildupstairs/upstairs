@@ -1,6 +1,9 @@
+import { resolve } from "node:path";
 import { copy } from "../copy.ts";
-import { readCredentials, removeCredential, serverOrigin } from "../credentials.ts";
+import { readCredentials, removeCredential, serverOrigin, signIns } from "../credentials.ts";
 import type { Io } from "../io.ts";
+import { findRoot } from "../root.ts";
+import { folderOwner, ownSignIn } from "../sync/bound.ts";
 import { printable } from "../zip.ts";
 import { refuseCredentials, revoke } from "./login.ts";
 
@@ -8,9 +11,11 @@ import { refuseCredentials, revoke } from "./login.ts";
 // from the credentials file. Offline, or when the server does not answer as expected, it still
 // deletes the token here, says that the server's copy works until the founder signs the device
 // out on the devices page, and exits 1. No line prints the token.
+// With two companies signed in, it signs out the folder's own; elsewhere `--all` signs out every one.
 
 export async function logoutWith(args: string[], io: Io): Promise<number> {
-  const [extra] = args;
+  const every = args[0] === "--all";
+  const [extra] = every ? args.slice(1) : args;
   if (extra !== undefined) {
     const shown = printable(extra);
     io.err(
@@ -28,14 +33,26 @@ export async function logoutWith(args: string[], io: Io): Promise<number> {
 
   const read = await readCredentials(io.env);
   if (!read.ok) return refuseCredentials(io, read);
-  const credential = read.servers[origin];
-  if (credential === undefined) {
+  const list = signIns(read, origin);
+  if (list.length === 0) {
     io.out(copy.logout.notSignedIn(host));
     return 0;
   }
+  let out = list;
+  if (!every && list.length > 1) {
+    const own = ownSignIn(await folderOwner((await findRoot(io.cwd)) ?? resolve(io.cwd)), list);
+    if (own === undefined) {
+      io.err(copy.logout.which(host, list.length));
+      return 2;
+    }
+    out = [own];
+  }
 
-  const revoked = await revoke(io, origin, credential.token);
-  await removeCredential(io.env, origin);
+  let revoked = true;
+  for (const credential of out) {
+    if (!(await revoke(io, origin, credential.token))) revoked = false;
+    await removeCredential(io.env, origin, credential.companyId);
+  }
   if (revoked) {
     io.out(copy.logout.done(host));
     return 0;

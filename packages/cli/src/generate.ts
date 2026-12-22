@@ -14,12 +14,15 @@ import {
 import { basename, dirname, join } from "node:path";
 import {
   FOLDER,
+  isBookkeeping,
+  isConfirmed,
   isSlug,
   loadFolder,
   parseFrontmatter,
   renderFrontmatter,
   type Agent,
   type CompanyFolder,
+  type Decision,
   type Issue,
   type Plan,
 } from "@upstairs/core";
@@ -110,7 +113,7 @@ function openItems(plan: Plan | undefined, agent?: string): string[] {
   if (plan === undefined) return [];
   return plan.items
     .filter((item) => !item.done && (agent === undefined || item.agent === agent))
-    .map((item) => copy.generated.planItem(oneLine(item.id), oneLine(item.text)));
+    .map((item) => copy.generated.planItem(oneLine(item.id), oneLine(item.text), item.tool));
 }
 
 /**
@@ -134,6 +137,39 @@ function rules(plan: Plan | undefined, generatedRule: string, skills: SkillDir):
   const small = plan?.small_minutes ?? DEFAULT_SMALL_MINUTES;
   const week = plan === undefined ? copy.generated.noPlanWeek : oneLine(plan.week_start);
   return numbered(copy.generated.rules(small, week, generatedRule, skills));
+}
+
+/** The most confirmed decisions a generated file lists, and the most characters of each. */
+const DECISIONS_MAX = 10;
+const DECISION_CHARS = 300;
+
+/**
+ * The decisions the founder confirmed, newest first, with the rule that they win over the plan
+ * (row 2 of the plan to 2027-01-19); empty without one. What a tool reported is not shown,
+ * so it never reads as confirmed.
+ */
+function decisionsBlock(decisions: Decision[] | undefined): string[] {
+  const g = copy.generated;
+  // The team below shows who was accepted and removed.
+  const all = (decisions ?? []).filter((d) => !isBookkeeping(d));
+  // decisions.md is in the order the decisions were made.
+  const confirmed = all.filter(isConfirmed).reverse();
+  if (confirmed.length === 0) return [];
+  const lines = confirmed.slice(0, DECISIONS_MAX).map((d) => {
+    const chars = Array.from(oneLine(d.text));
+    const text =
+      chars.length > DECISION_CHARS
+        ? `${chars.slice(0, DECISION_CHARS).join("").trimEnd()}…${g.cutDecision}`
+        : chars.join("");
+    return g.decision(d.id, d.date, text);
+  });
+  const older = confirmed.length - lines.length;
+  const notes = [
+    ...(older > 0 ? [g.olderDecisions(older)] : []),
+    // Always there, so a decision a tool saves later does not make the file old.
+    g.unconfirmed,
+  ];
+  return [g.decisionsHeading, "", ...lines, "", ...notes.flatMap((note) => [note, ""])];
 }
 
 function planBlock(plan: Plan | undefined): string[] {
@@ -160,6 +196,7 @@ export function agentsSection(folder: Partial<CompanyFolder>): string {
     lines.push(g.setup);
   } else {
     lines.push(g.intro, "", g.company(oneLine(company.name), oneLine(company.offer)), "");
+    lines.push(...decisionsBlock(folder.decisions));
     lines.push(...planBlock(folder.plan), "");
     const agents = folder.agents ?? [];
     if (agents.length === 0) {
@@ -367,17 +404,16 @@ export function subagentFile(agent: Agent, folder: CompanyFolder): string {
   ];
   const job = defuse(agent.job).trim();
   if (job !== "") lines.push("", g.jobHeading, "", job);
-  lines.push("", g.weekHeading, "", g.goal(goal));
+  lines.push("", ...decisionsBlock(folder.decisions), g.weekHeading, "", g.goal(goal));
   lines.push(g.metric(oneLine(agent.metric.key), oneLine(agent.metric.source)));
   const atZero = agent.budget.monthly_eur === 0 && ROLES.some((r) => r.id === agent.role);
-  lines.push(
-    atZero
-      ? runsInCodingTool(agent.role)
-        ? g.codingToolBudget(runsPerWeek(agent.role))
-        : g.ownToolBudget(runsPerWeek(agent.role))
-      : g.budget(agent.budget.monthly_eur),
-    "",
-  );
+  // Runs in the founder's own tools only: a cloud agent's cap is an amount, and a budget never
+  // shows in a currency (784).
+  if (atZero) {
+    const runs = runsPerWeek(agent.role);
+    lines.push(runsInCodingTool(agent.role) ? g.codingToolBudget(runs) : g.ownToolBudget(runs));
+  }
+  lines.push("");
   const items = openItems(folder.plan, agent.slug);
   lines.push(...(items.length > 0 ? [g.yourItems, "", ...items] : [g.noItems]));
   lines.push("", g.skillsHeading, "");

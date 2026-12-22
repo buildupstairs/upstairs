@@ -469,12 +469,14 @@ describe("subagentFile", () => {
     );
   });
 
-  it("keeps the euro line for a cloud agent", async () => {
+  it("gives a cloud agent no budget line, since a budget never shows in a currency (784)", async () => {
     const folder = await lumenFolder();
     const [juno] = folder.agents;
     if (!juno) throw new Error("no Juno in the fixture");
     const cloud = { ...juno, budget: { ...juno.budget, monthly_eur: 3 } };
-    expect(subagentFile(cloud, folder)).toContain("- Budget: €3 a month");
+    const body = subagentFile(cloud, folder);
+    expect(body).not.toMatch(/€|Budget:/);
+    expect(body).toContain("- Metric: `clicks_7d` from search_console\n\n");
   });
 
   it("writes a Claude Code subagent with the marker, the brief and the rules", async () => {
@@ -495,7 +497,7 @@ describe("subagentFile", () => {
     expect(body).toContain("3 articles live this week targeting onboarding keywords");
     expect(body).toContain("clicks_7d");
     expect(body).toContain("search_console");
-    expect(body).toContain("€10 a month");
+    expect(body).not.toContain("€");
     // Claude Code loads project skills only from .claude/skills.
     for (const skill of ["seo-brief", "article-writing", "writing-rules"]) {
       expect(body).toContain(`\`.claude/skills/${skill}\``);

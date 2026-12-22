@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { AgentSchema } from "../agent.ts";
+import { AgentFileSchema, AgentSchema, wireAgent } from "../agent.ts";
 import { CompanySchema, type Company } from "../company.ts";
 import { DecisionSchema } from "../decisions.ts";
 import { DeskSchema } from "../desk.ts";
 import { MemoryFileSchema } from "../memory.ts";
 import { ParkedSchema } from "../parked.ts";
-import { PlanSchema } from "../plan.ts";
+import { PlanSchema, PlanWireSchema, wirePlan } from "../plan.ts";
 import { fail, issuesFromZod, ok, type Result } from "../result.ts";
 import { RunSchema } from "../runs.ts";
 import { stateRecords, type SyncedState } from "./records.ts";
@@ -49,31 +49,54 @@ export const SyncFileSchema = z
 
 export type SyncFile = z.output<typeof SyncFileSchema>;
 
-/** A synced state as JSON: every record checked as its file would be, and each key once. */
-export const SyncedStateSchema = z
-  .object({
-    company: CompanySchema.strict()
-      .transform((c): Company => ({ ...c, stage: c.stage as Company["stage"] }))
-      .optional(),
-    plan: PlanSchema.optional(),
-    agents: z.array(AgentSchema.strict()),
-    memory: z.array(MemoryFileSchema.strict()),
-    decisions: z.array(DecisionSchema),
-    parked: z.array(ParkedSchema),
-    desk: z.array(DeskSchema),
-    runs: z.array(RunSchema),
-  })
-  .strict()
-  .superRefine((state, ctx) => {
-    const seen = new Set<string>();
-    for (const record of stateRecords(state)) {
-      if (seen.has(record.key)) {
-        ctx.addIssue({ code: "custom", message: `${record.key} is there twice` });
-        return;
+/** A synced state as JSON, its plan and agents checked by the given schemas; each key once. */
+const stateSchema = (
+  plan: typeof PlanSchema | typeof PlanWireSchema,
+  agent: typeof AgentFileSchema | typeof AgentSchema,
+) =>
+  z
+    .object({
+      company: CompanySchema.strict()
+        .transform((c): Company => ({ ...c, stage: c.stage as Company["stage"] }))
+        .optional(),
+      plan: plan.optional(),
+      agents: z.array(agent.strict()),
+      memory: z.array(MemoryFileSchema.strict()),
+      decisions: z.array(DecisionSchema),
+      parked: z.array(ParkedSchema),
+      desk: z.array(DeskSchema),
+      runs: z.array(RunSchema),
+    })
+    .strict()
+    .superRefine((state, ctx) => {
+      const seen = new Set<string>();
+      for (const record of stateRecords(state)) {
+        if (seen.has(record.key)) {
+          ctx.addIssue({ code: "custom", message: `${record.key} is there twice` });
+          return;
+        }
+        seen.add(record.key);
       }
-      seen.add(record.key);
-    }
-  });
+    });
+
+/**
+ * A synced state as this machine keeps it (the base and a pending sync): every record checked
+ * as its file would be, so the plan, its items (with `tool`) and the agents keep unknown keys.
+ */
+export const SyncedStateSchema = stateSchema(PlanSchema, AgentFileSchema);
+
+/**
+ * A synced state on the wire (the pull and the upgrade import): the plan, its items and the
+ * agents carry the database's fields only, strictly (plan shares per tool, 0.1.2).
+ */
+export const SyncedWireStateSchema = stateSchema(PlanWireSchema, AgentSchema);
+
+/** A state as the wire carries it: without what only the files hold. */
+export function wireState(state: SyncedState): SyncedState {
+  const out: SyncedState = { ...state, agents: state.agents.map(wireAgent) };
+  if (state.plan !== undefined) out.plan = wirePlan(state.plan);
+  return out;
+}
 
 const BaseCopySchema = z
   .object({ version: z.literal(1), revision: RevisionSchema, state: SyncedStateSchema })

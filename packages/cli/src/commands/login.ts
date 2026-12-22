@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { copy } from "../copy.ts";
 import {
@@ -6,9 +7,12 @@ import {
   readCredentials,
   saveCredential,
   serverOrigin,
+  signIns,
   type CredentialsRead,
 } from "../credentials.ts";
 import type { Io } from "../io.ts";
+import { findRoot } from "../root.ts";
+import { folderOwner, ownSignIn } from "../sync/bound.ts";
 import { UpdateRequired, VERSION_HEADERS } from "../version.ts";
 import { printable } from "../zip.ts";
 
@@ -18,6 +22,9 @@ import { printable } from "../zip.ts";
 // /device, or the code's 10 minutes pass. Once allowed, the poll gives the token once, and the
 // CLI keeps it in its credentials file (credentials.ts), never in the project. No line prints
 // the device code or the token: the codes go in request bodies, never in a URL.
+//
+// Two companies on one computer: a device signed in already signs in again when the folder is
+// another company's (bound.ts), or with `--another`: a folder that was never synced does not say. The sign-ins stay side by side.
 
 export const FETCH_TIMEOUT_MS = 10_000;
 /** Polls that fail to reach the server in a row before the CLI gives up. */
@@ -106,7 +113,8 @@ export function refuseCredentials(io: Io, read: Extract<CredentialsRead, { ok: f
 
 export async function loginWith(args: string[], io: Io, deps: LoginDeps): Promise<number> {
   const l = copy.login;
-  const [extra] = args;
+  const another = args[0] === "--another";
+  const [extra] = another ? args.slice(1) : args;
   if (extra !== undefined) {
     const shown = printable(extra);
     io.err(
@@ -124,10 +132,15 @@ export async function loginWith(args: string[], io: Io, deps: LoginDeps): Promis
 
   const read = await readCredentials(io.env);
   if (!read.ok) return refuseCredentials(io, read);
-  const existing = read.servers[origin];
-  if (existing !== undefined) {
-    io.out(l.already(host));
-    return 0;
+  const list = signIns(read, origin);
+  const root = (await findRoot(io.cwd)) ?? resolve(io.cwd);
+  const owner = await folderOwner(root);
+  if (list.length > 0 && !another) {
+    if (owner.kind !== "company" || ownSignIn(owner, list) !== undefined) {
+      io.out(l.already(host));
+      return 0;
+    }
+    io.out(l.forThisFolder);
   }
 
   const label = deps.hostname().slice(0, 200);
@@ -203,6 +216,7 @@ export async function loginWith(args: string[], io: Io, deps: LoginDeps): Promis
         io.err(l.used);
         return 1;
       case "allowed": {
+        const before = list.find((c) => c.companyId === data.company.id);
         try {
           await saveCredential(io.env, origin, {
             token: data.token,
@@ -215,6 +229,15 @@ export async function loginWith(args: string[], io: Io, deps: LoginDeps): Promis
           // The token works on the server but is kept nowhere: revoke it, then say so.
           await revoke(io, origin, data.token);
           io.err(l.saveFailed(printable(credentialsPath(io.env))));
+          return 1;
+        }
+        // The company's token before this one is kept nowhere now, so it stops working too.
+        const replaced = before !== undefined && before.token !== data.token;
+        if (replaced && !(await revoke(io, origin, before.token))) {
+          io.err(copy.logout.serverCopyStays(host, `${origin}/v2/settings/devices`));
+        }
+        if (owner.kind === "company" && owner.id !== data.company.id) {
+          io.err(copy.sync.otherCompany(undefined));
           return 1;
         }
         io.out(

@@ -5,9 +5,9 @@ import { DecisionSchema } from "../decisions.ts";
 import { DeskSchema } from "../desk.ts";
 import { MemoryFileSchema } from "../memory.ts";
 import { ParkedSchema } from "../parked.ts";
-import { PlanItemSchema, WeekStartSchema } from "../plan.ts";
+import { PlanItemWireSchema, WeekStartSchema } from "../plan.ts";
 import { COMPANY_KEY, recordKey, type RecordChange, type SyncRecord } from "./records.ts";
-import { SyncedStateSchema } from "./state.ts";
+import { SyncedWireStateSchema } from "./state.ts";
 import { RunSchema } from "../runs.ts";
 
 // What the CLI and /api/sync send each other (call 350). GET answers the company's state with
@@ -45,7 +45,7 @@ export const SyncRecordSchema = z
         kind: z.literal("plan_item"),
         key: z.string(),
         week_start: WeekStartSchema,
-        value: PlanItemSchema,
+        value: PlanItemWireSchema,
       })
       .strict(),
     z.object({ kind: z.literal("agent"), key: z.string(), value: AgentSchema.strict() }).strict(),
@@ -129,7 +129,7 @@ export const SyncPullSchema = z
   .object({
     company_id: z.uuid(),
     revision: RevisionSchema,
-    state: SyncedStateSchema,
+    state: SyncedWireStateSchema,
     revisions: z.record(z.string(), RevisionSchema),
     held: HeldNumbersSchema,
   })
@@ -146,7 +146,7 @@ export const SyncPushSchema = z.discriminatedUnion("op", [
       changes: z.array(RecordChangeSchema).min(1).max(MAX_CHANGES),
     })
     .strict(),
-  z.object({ op: z.literal("import"), state: SyncedStateSchema }).strict(),
+  z.object({ op: z.literal("import"), state: SyncedWireStateSchema }).strict(),
 ]);
 
 export type SyncPush = z.output<typeof SyncPushSchema>;

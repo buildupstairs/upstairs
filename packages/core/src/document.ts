@@ -18,6 +18,29 @@ export function readDocument<S extends z.ZodType>(
   return ok({ data: checked.data, body: parsed.value.body });
 }
 
+/**
+ * What a loose schema read, its keys split (0.1.2): the ones this version knows, and the rest as
+ * the file holds them. A key this version does not know is kept, never used.
+ */
+export function splitKnown(
+  read: Record<string, unknown>,
+  known: ReadonlySet<string>,
+): { known: Record<string, unknown>; unknown: Record<string, unknown> } {
+  const out = { known: {} as Record<string, unknown>, unknown: {} as Record<string, unknown> };
+  for (const [key, value] of Object.entries(read)) {
+    out[known.has(key) ? "known" : "unknown"][key] = value;
+  }
+  return out;
+}
+
+/** Puts kept keys back after the known ones; a known one always stands. */
+export function withUnknown(
+  known: Record<string, unknown>,
+  unknown: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  return { ...known, ...splitKnown(unknown ?? {}, new Set(Object.keys(known))).unknown };
+}
+
 export function fileSlug(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? "";
   return name.replace(/\.md$/, "");

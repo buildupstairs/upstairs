@@ -160,7 +160,7 @@ export async function loadFolder(
 
 /**
  * The issues of `upstairs/`: the files that do not load, the plan items and
- * cards that name what is not there, the fields over the database's bounds
+ * open cards that name what is not there, the fields over the database's bounds
  * (call 356), and a sync conflict log that does not read, when there is one.
  */
 export async function validateFolder(root: string): Promise<Issue[]> {
@@ -180,6 +180,8 @@ export async function validateFolder(root: string): Promise<Issue[]> {
   if (folder.plan && folder.desk) {
     const ids = new Set(folder.plan.items.map((i) => i.id));
     for (const card of folder.desk) {
+      // A closed card is history: its item stayed in the week it was done in.
+      if (card.status !== "open") continue;
       if (card.plan_item !== undefined && !ids.has(card.plan_item)) {
         found.push({
           path: `${FOLDER}/desk.md`,

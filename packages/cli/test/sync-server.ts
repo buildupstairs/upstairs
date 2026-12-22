@@ -25,6 +25,8 @@ export type Seen = { method: string; url: string; body: unknown; authorization: 
 
 export type FakeSync = {
   fetch: typeof fetch;
+  /** The device token this company answers to. */
+  token: string;
   requests: Seen[];
   /** The pushes the server took, in order. */
   pushes: () => unknown[];
@@ -51,6 +53,10 @@ export type FakeSync = {
   answerUndoNext: (status: number, body: unknown) => void;
   /** The next undo is applied, and then its answer never arrives (a timeout after the commit). */
   dropUndoAnswerNext: () => void;
+  /** The next GET's answer is the state of now, but arrives only once the returned release runs. */
+  answerLateNext: () => () => void;
+  /** How many answers wait for their release. */
+  waiting: () => number;
   /** Holds the next request of the method, once seen, until the returned release runs. */
   holdNext: (method: "GET" | "POST") => () => void;
 };
@@ -148,7 +154,10 @@ function applied(
   return fromRecords([...map.values()], state);
 }
 
-export function fakeSync(start: SyncedState = empty(), opts: { revision?: number } = {}): FakeSync {
+export function fakeSync(
+  start: SyncedState = empty(),
+  opts: { revision?: number; company?: string; token?: string } = {},
+): FakeSync {
   let state = structuredClone(start);
   // Older weeks' records stay in the database; the fake keeps them beside the state.
   let history: SyncRecord[] = [];
@@ -211,6 +220,8 @@ export function fakeSync(start: SyncedState = empty(), opts: { revision?: number
     return json(200, { decision: Number(decision.id.slice(1)) });
   };
 
+  const lates: Promise<void>[] = [];
+  let waiting = 0;
   let dropAnswers = 0;
   let failAfterApply = 0;
 
@@ -229,14 +240,14 @@ export function fakeSync(start: SyncedState = empty(), opts: { revision?: number
     if (url !== `${ORIGIN}/api/sync` && url !== `${ORIGIN}/api/sync/undo`) {
       throw new Error(`unexpected request ${method} ${url}`);
     }
-    if (headers.get("authorization") !== `Bearer ${TOKEN}`)
+    if (headers.get("authorization") !== `Bearer ${opts.token ?? TOKEN}`)
       return json(401, { error: "unauthorized" });
     if (url === `${ORIGIN}/api/sync/undo`) return undo(body);
     const queued = (method === "GET" ? next.GET : next.POST).shift();
     if (queued) return json(...queued);
     if (method === "GET") {
       return json(200, {
-        company_id: COMPANY,
+        company_id: opts.company ?? COMPANY,
         revision,
         state,
         revisions: {},
@@ -273,6 +284,12 @@ export function fakeSync(start: SyncedState = empty(), opts: { revision?: number
 
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const response = await answer(input, init);
+    const late = (init?.method ?? "GET") === "GET" ? lates.shift() : undefined;
+    if (late !== undefined) {
+      waiting += 1;
+      await late;
+      waiting -= 1;
+    }
     if ((init?.method ?? "GET") === "POST" && dropAnswers > 0) {
       dropAnswers -= 1;
       throw new TypeError("fetch failed");
@@ -286,6 +303,7 @@ export function fakeSync(start: SyncedState = empty(), opts: { revision?: number
 
   return {
     fetch,
+    token: opts.token ?? TOKEN,
     dropAnswerNext: () => {
       dropAnswers += 1;
     },
@@ -309,6 +327,16 @@ export function fakeSync(start: SyncedState = empty(), opts: { revision?: number
     },
     answerUndoNext: (status, body) => {
       undoNext.push([status, body]);
+    },
+    waiting: () => waiting,
+    answerLateNext: () => {
+      let release = (): void => undefined;
+      lates.push(
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      return () => release();
     },
     holdNext: (method) => {
       let release = (): void => undefined;

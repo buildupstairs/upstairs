@@ -68,6 +68,13 @@ export type ToolContext = {
    */
   onError?(entry: { tool: ToolName; error: unknown }): void;
   /**
+   * Brings the state up to date before a read tool loads it, as far as the host can in a short
+   * wait (`upstairs mcp` syncs with the Desk). It answers undefined when the state is current,
+   * else when it last was; the tool's answer then carries that as `desk_sync`, so an assistant
+   * never takes an old plan for the current one. Without it, a read tool just loads.
+   */
+  refresh?(): Promise<{ last_synced: string | null } | undefined>;
+  /**
    * The brief an agent's run reads, by sections (rc Task 11, decision 743 item 6), which
    * get_agent_brief adds to its output. The host builds it: the CLI from the folder's state,
    * the live endpoint from the database as a cloud run's start does. Without it, or when it
@@ -280,6 +287,19 @@ async function reviewParked(tool: ToolName, ctx: ToolContext): Promise<void> {
   }
 }
 
+/** `refresh`, when the host has one. A failed refresh never fails the call. */
+async function refreshed(
+  tool: ToolName,
+  ctx: ToolContext,
+): Promise<{ last_synced: string | null } | undefined> {
+  try {
+    return await ctx.refresh?.();
+  } catch (error) {
+    report(ctx, tool, error, `[upstairs] ${tool}: could not refresh the state:`);
+    return { last_synced: null };
+  }
+}
+
 /**
  * An unexpected error: to the context's `onError` when it has one, else to
  * stderr after `line`. A failing `onError` is dropped, so it never fails a call.
@@ -335,7 +355,7 @@ function fromError(tool: ToolName, error: unknown, ctx: ToolContext): ToolResult
 /**
  * Builds a tool. Each call drops nulls, checks the input (the first issue
  * names its field), puts the weekly review card on the desk when one is due
- * (only for a write tool), loads the company, refuses when a file it needs is
+ * (only for a write tool), refreshes the state (only for a read tool), loads the company, refuses when a file it needs is
  * missing or broken, runs the tool with at most one change (none for a read
  * tool), maps every outcome to a result and reports the call once to `onCall`.
  */
@@ -355,13 +375,17 @@ export function defineTool<S extends z.ZodType, N extends Need = never>(
       }
       // A read tool never writes, not even the review card (call 198).
       if (!readOnly) await reviewParked(name, ctx);
+      const old = readOnly ? await refreshed(name, ctx) : undefined;
       const { state, issues } = await ctx.store.load();
       const refusal = blocked(state, issues, needs);
       if (refusal) return fromError(name, refusal, ctx);
       const store = guarded(ctx.store, name, readOnly);
       // blocked() found every key that ReadyState<N> promises.
       const body = await run(parsed.data, { ...ctx, store }, state as ReadyState<N>, issues);
-      return { status: "ok", body };
+      return {
+        status: "ok",
+        body: old === undefined ? body : { ...body, desk_sync: { current: false, ...old } },
+      };
     } catch (error) {
       return fromError(name, error, ctx);
     }

@@ -1,12 +1,12 @@
 import { sameCard, sameDecision, sameIdea, samePlanItem, sameRun } from "./identity.ts";
 import { stringify } from "yaml";
-import { ROOM_LETTER, ROOMS, type Agent, type Room } from "../agent.ts";
+import { ROOM_LETTER, ROOMS, type Agent, type Room, wireAgent } from "../agent.ts";
 import type { Company } from "../company.ts";
 import { renderDecisions, type Decision } from "../decisions.ts";
 import type { DeskCard } from "../desk.ts";
 import type { MemoryFile } from "../memory.ts";
 import type { ParkedIdea } from "../parked.ts";
-import { renderPlan, type Plan, type PlanItem } from "../plan.ts";
+import { FILE_ONLY_ITEM_FIELDS, renderPlan, type Plan, type PlanItem, wireItem } from "../plan.ts";
 import type { Run } from "../runs.ts";
 import {
   COMPANY_KEY,
@@ -126,6 +126,10 @@ const PLAN_ITEM: Rules<PlanItem> = {
   done_when: "database",
   mode: "database",
   done: "database",
+  // The file owns these two (plan shares per tool, 0.1.2's unknown keys): the database holds
+  // neither, so mergePlan takes them off before the merge and puts the file's back after it.
+  tool: "files",
+  unknown: "files",
 };
 const AGENT: Rules<Agent> = {
   slug: "database",
@@ -140,6 +144,8 @@ const AGENT: Rules<Agent> = {
   skills: "files",
   connections: "database",
   job: "database",
+  // The file's own (0.1.2): taken off before the merge and put back after it, as a plan item's.
+  unknown: "files",
 };
 const MEMORY: Rules<MemoryFile> = {
   slug: "database",
@@ -608,6 +614,18 @@ function mergePlan(
   remote: Plan | undefined,
   ctx: Context,
 ): { plan: Plan | undefined; renames: Map<string, string> } {
+  const { plan, renames } = mergeWeeks(base, local, remote, ctx);
+  // The plan's own unknown keys are its file's (0.1.2): they stay there, a later week included.
+  if (plan === undefined || local?.unknown === undefined) return { plan, renames };
+  return { plan: { ...plan, unknown: local.unknown }, renames };
+}
+
+function mergeWeeks(
+  base: SyncedState | null,
+  local: Plan | undefined,
+  remote: Plan | undefined,
+  ctx: Context,
+): { plan: Plan | undefined; renames: Map<string, string> } {
   const none = new Map<string, string>();
   const lw = local?.week_start ?? "";
   const rw = remote?.week_start ?? "";
@@ -639,6 +657,8 @@ function mergePlan(
     recordKey.plan(lw),
     ctx.notes,
   );
+  // What only the file holds, by the file's item id; the merge itself sees the database's fields.
+  const fileOnly = new Map(local.items.map((i) => [i.id, fileOnlyFields(i)]));
   const held = new Set(remote.items.map((i) => i.id));
   const next = counter([...remote.items, ...local.items].map((i) => numberOf(i.id)));
   const items = mergeList<PlanItem>(
@@ -655,12 +675,42 @@ function mergePlan(
       place: "tail",
     },
     hasBase,
-    basePlan?.items ?? [],
-    local.items,
-    remote.items,
+    (basePlan?.items ?? []).map(wireItem),
+    local.items.map(wireItem),
+    remote.items.map(wireItem),
     ctx,
   );
-  return { plan: { ...header, items: items.list }, renames: items.renames };
+  return {
+    plan: { ...header, items: withFileOnly(items.list, fileOnly, items.renames) },
+    renames: items.renames,
+  };
+}
+
+/** The fields of a plan item only its file holds, or nothing. */
+function fileOnlyFields(item: PlanItem): Partial<PlanItem> {
+  const out: Partial<PlanItem> = {};
+  for (const field of FILE_ONLY_ITEM_FIELDS) {
+    if (item[field] !== undefined) Object.assign(out, { [field]: item[field] });
+  }
+  return out;
+}
+
+/**
+ * Puts the file's own fields back on the merged items, by the file's id: an item the file
+ * renumbered takes its fields to its new id, and the database's item that kept the old
+ * number takes none.
+ */
+function withFileOnly(
+  items: PlanItem[],
+  fileOnly: Map<string, Partial<PlanItem>>,
+  renames: Map<string, string>,
+): PlanItem[] {
+  const fromId = new Map([...renames].map(([from, to]) => [to, from]));
+  return items.map((item) => {
+    const source = fromId.get(item.id) ?? (renames.has(item.id) ? undefined : item.id);
+    const own = source === undefined ? undefined : fileOnly.get(source);
+    return own === undefined || Object.keys(own).length === 0 ? item : { ...item, ...own };
+  });
 }
 
 /** A decision as decisions.md holds it: its heading, its field lines and its text. */
@@ -722,11 +772,14 @@ export function mergeState(
   state.agents = mergeList<Agent>(
     { rules: AGENT, key: (a) => recordKey.agent(a.slug), id: (a) => a.slug, place: "sorted" },
     hasBase,
-    base?.agents ?? [],
-    local.agents,
-    remote.agents,
+    (base?.agents ?? []).map(wireAgent),
+    local.agents.map(wireAgent),
+    remote.agents.map(wireAgent),
     ctx,
-  ).list;
+  ).list.map((agent) => {
+    const unknown = local.agents.find((a) => a.slug === agent.slug)?.unknown;
+    return unknown === undefined ? agent : { ...agent, unknown };
+  });
   state.memory = mergeList<MemoryFile>(
     { rules: MEMORY, key: (m) => recordKey.memory(m.slug), id: (m) => m.slug, place: "sorted" },
     hasBase,

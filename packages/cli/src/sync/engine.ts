@@ -10,6 +10,7 @@ import {
   loadFolder,
   localDate,
   mergeState,
+  misspeltFields,
   MISSING_FILE,
   NOTE,
   parseBaseCopy,
@@ -37,10 +38,17 @@ import {
   type RecordChange,
   type SyncedState,
   type SyncPull,
+  wireState,
 } from "@upstairs/core";
 import { FolderStore, StoreError, type HeldLock } from "@upstairs/core/mcp";
 import { ignoreSyncState } from "../commands/setup.ts";
-import { readCredentials, serverOrigin, type CredentialsRead } from "../credentials.ts";
+import {
+  readCredentials,
+  serverOrigin,
+  signIns,
+  type Credential,
+  type CredentialsRead,
+} from "../credentials.ts";
 import { copy } from "../copy.ts";
 import type { Io } from "../io.ts";
 import { hasCode, kindOf } from "../skills.ts";
@@ -52,6 +60,7 @@ import {
   stateText,
   writeSyncFile,
 } from "./state-files.ts";
+import { folderOwner, ownSignIn, sameName } from "./bound.ts";
 import {
   goneEntries,
   parsePending,
@@ -84,10 +93,17 @@ import {
 // files, the lost round's notes and the base that round got back (see Carry). A try_again waits the server's retry-after, at most 5 seconds, outside the
 // lock; a stale round starts again at once. The sync reads and writes
 // only upstairs/ and .upstairs/; never .agents/skills/, .claude/skills/ or .claude/agents/
-// (call 351). The caller runs team apply's generators when `agentsChanged` says so.
+// (call 351). The caller runs team apply's generators when `generatedStale` says so.
 //
 // The first sync of a company whose tables are empty is the upgrade import (call 356): the
 // database's bounds first, then the whole state once.
+//
+// Two companies can share one computer, one signed in after the other. So before anything else a
+// round checks that the folder is the pulled company's: by the company of its last sync
+// (bound.ts), or, for a folder that never synced, by the name in company.md, which must be the
+// Desk's own. With several sign-ins, a folder that never synced asks each Desk for its name
+// first (deskFor). A folder of another company is not sent or written. A sync that runs by itself (`upstairs mcp`, after
+// a write) never connects a folder that never synced: that is `npx upstairs sync`'s alone.
 //
 // An answer can also never arrive: the request timed out after the server committed, or the
 // process stopped between the POST and the writes. So before its POST or import a round writes
@@ -109,7 +125,7 @@ const PLAN_PATH = `${FOLDER}/plan.md`;
 
 export type SyncOutcome =
   | { kind: "imported"; company: string | undefined }
-  | { kind: "synced"; sent: number; received: number; notes: number; agentsChanged: boolean }
+  | { kind: "synced"; sent: number; received: number; notes: number; generatedStale: boolean }
   | { kind: "bad_url" }
   | { kind: "credentials"; read: Extract<CredentialsRead, { ok: false }> }
   | { kind: "signed_out"; host: string }
@@ -118,6 +134,20 @@ export type SyncOutcome =
   // .upstairs/ is a link or not a folder: nothing is read from it or written through it.
   | { kind: "state_linked" }
   | { kind: "no_company" }
+  // The folder was synced with another company than this device is signed in to (`desk`: its name).
+  | { kind: "other_company"; desk: string | undefined }
+  // The folder was synced with another server, `from`, and this device has no sign-in for it here.
+  | { kind: "other_server"; from: string; host: string }
+  // `.upstairs/` holds a sync's state, but not which company it is with.
+  | { kind: "owner_unknown" }
+  // A folder that was never synced, whose company.md names another company than the Desk.
+  | { kind: "other_name"; file: string; desk: string }
+  // A folder that was never synced and names no company, or a Desk that names none.
+  | { kind: "no_name"; missing: "file" | "desk" }
+  // Several sign-ins could be this new folder's.
+  | { kind: "which_company"; count: number }
+  // A sync that runs by itself met a folder that was never synced.
+  | { kind: "never_synced" }
   // `unwritten` is set when the server took the round's changes before a file broke: the
   // conflict notes the files did not get.
   | { kind: "issues"; issues: Issue[]; unwritten?: number }
@@ -192,7 +222,12 @@ const again = (outcome: SyncOutcome): boolean =>
 
 // ---------- the files ----------
 
-type Local = { state: SyncedState; brokenCompany: string | undefined };
+type Local = {
+  state: SyncedState;
+  brokenCompany: string | undefined;
+  /** Why company.md does not read; empty when it reads or is missing. */
+  companyIssues: Issue[];
+};
 
 async function readOptional(path: string): Promise<string | undefined> {
   try {
@@ -217,10 +252,12 @@ async function readLocal(root: string): Promise<Local | { issues: Issue[] }> {
   if (blocking.length > 0) return { issues: blocking };
   const state = syncedState(folder);
   if (state === undefined) throw new Error("loadFolder returned an incomplete folder");
-  const broken = issues.some((i) => i.path === COMPANY_PATH && i.message !== MISSING_FILE);
+  const companyIssues = issues.filter((i) => i.path === COMPANY_PATH && i.message !== MISSING_FILE);
   return {
     state,
-    brokenCompany: broken ? await readOptional(join(root, COMPANY_PATH)) : undefined,
+    brokenCompany:
+      companyIssues.length > 0 ? await readOptional(join(root, COMPANY_PATH)) : undefined,
+    companyIssues,
   };
 }
 
@@ -228,6 +265,21 @@ async function readLocal(root: string): Promise<Local | { issues: Issue[] }> {
 function fileOf(key: string): string {
   if (key.startsWith("agents/") || key.startsWith("memory/")) return key;
   return key.split(" ")[0] ?? key;
+}
+
+/**
+ * Whether the generated files (AGENTS.md, the subagents) are built from the record's file: the
+ * company, the plan, the team and the decisions. A change either way makes them old: the Desk's,
+ * and one a tool or the founder made in the files.
+ */
+function isGeneratedFrom(key: string): boolean {
+  const file = fileOf(key);
+  return (
+    file === "company.md" ||
+    file === "plan.md" ||
+    file === "decisions.md" ||
+    file.startsWith("agents/")
+  );
 }
 
 /** Writes `text` to the file unless it holds it already (decision 135). */
@@ -300,6 +352,13 @@ async function readBase(
   if (!file.ok || file.value.origin !== origin || file.value.company_id !== companyId) return null;
   const base = parseBaseCopy(baseText);
   return base.ok ? base.value.state : null;
+}
+
+/** The revision of the last sync's base in this folder, or undefined without one. */
+async function baseRevision(root: string): Promise<number | undefined> {
+  const text = await stateText(root, SYNC_FILE);
+  const file = text === undefined ? undefined : parseSyncFile(text);
+  return file?.ok ? file.value.revision : undefined;
 }
 
 async function saveBase(
@@ -435,6 +494,8 @@ type Round = {
   host: string;
   pull: SyncPull;
   lock: HeldLock;
+  /** The folder names the pulled company: it synced with it before. */
+  bound: boolean;
 };
 
 /** The company's tables hold nothing of the files yet. */
@@ -444,7 +505,7 @@ function isEmpty(state: SyncedState): boolean {
 
 /** One round under the folder's lock. */
 async function round(r: Round): Promise<RoundEnd> {
-  const { root, io, origin, token, host, pull, lock } = r;
+  const { root, io, origin, token, host, pull, lock, bound } = r;
   if (!(await stateFolderSafe(root))) return { kind: "state_linked" };
   const local = await readLocal(root);
   if ("issues" in local) return { kind: "issues", issues: local.issues };
@@ -467,7 +528,8 @@ async function round(r: Round): Promise<RoundEnd> {
       entries: [],
       done,
     });
-    const imported = await pushImport(io, origin, token, local.state);
+    // The database's fields only: a plan item's tool and unknown keys stay in the files.
+    const imported = await pushImport(io, origin, token, wireState(local.state));
     if (!imported.ok) {
       // The server's own refusal took nothing; no answer may have, and the file stays.
       if (beforeCommit(imported)) await dropPending(root, pendingId);
@@ -494,9 +556,24 @@ async function round(r: Round): Promise<RoundEnd> {
     await dropPending(root, pendingId);
     return done;
   }
+  if (!bound) {
+    // A company.md that does not read cannot say whose folder this is.
+    if (local.companyIssues.length > 0) return { kind: "issues", issues: local.companyIssues };
+    // A folder with nothing in it yet has nothing to mix: it receives the Desk's files.
+    if (local.state.company !== undefined || stateRecords(local.state).length > 0) {
+      const file = local.state.company?.name;
+      const desk = pull.state.company?.name;
+      if (file === undefined) return { kind: "no_name", missing: "file" };
+      if (desk === undefined) return { kind: "no_name", missing: "desk" };
+      if (!sameName(file, desk)) return { kind: "other_name", file, desk };
+    }
+  }
   if (bounds.length > 0) return { kind: "bounds", issues: bounds };
 
   const base = await readBase(root, origin, pull.company_id);
+  // Before anything is sent: a misspelt known key must not delete what the Desk holds (0.1.2).
+  const misspelt = misspeltFields(base, local.state);
+  if (misspelt.length > 0) return { kind: "issues", issues: misspelt };
   const result = mergeState(base, local.state, { ...pull.state, held: pull.held });
   const date = localDate(io.now());
   const entries: ConflictEntry[] = result.notes.map((note) => ({ ...note, date }));
@@ -561,7 +638,7 @@ async function round(r: Round): Promise<RoundEnd> {
     sent: result.toRemote.length,
     received: result.toFiles.length,
     notes: entries.length,
-    agentsChanged: result.toFiles.some((c) => c.key.startsWith("agents/")),
+    generatedStale: [...result.toFiles, ...result.toRemote].some((c) => isGeneratedFrom(c.key)),
   };
 }
 
@@ -583,6 +660,9 @@ async function finish(
   if (!(await stateFolderSafe(root))) return { kind: "state_linked" };
   const local = await readLocal(root);
   if ("issues" in local) return { kind: "issues", issues: local.issues };
+  // As in a round: the pending round stays until the field is spelt right.
+  const misspelt = misspeltFields(carry.read, local.state);
+  if (misspelt.length > 0) return { kind: "issues", issues: misspelt };
   const rebased = mergeState(carry.read, local.state, { ...carry.state, held: carry.held });
   const date = localDate(io.now());
   const entries = [...carry.entries, ...rebased.notes.map((note) => ({ ...note, date }))];
@@ -590,7 +670,7 @@ async function finish(
   // Another sync finished this round while this one waited: it wrote the files and the notes.
   if (!(await pendingIs(root, carry.pendingId))) {
     if (carry.done.kind === "imported") return carry.done;
-    return { kind: "synced", sent: carry.done.sent, received: 0, notes: 0, agentsChanged: false };
+    return { kind: "synced", sent: carry.done.sent, received: 0, notes: 0, generatedStale: true };
   }
   if (!(await stateFolderSafe(root))) return { kind: "state_linked" };
   await writeFiles(root, rebased.state, rebased.toFiles);
@@ -603,7 +683,8 @@ async function finish(
     sent: carry.done.sent,
     received: rebased.toFiles.length,
     notes: entries.length,
-    agentsChanged: rebased.toFiles.some((c) => c.key.startsWith("agents/")),
+    // What the finished round sent is not known here any more, so the caller looks.
+    generatedStale: true,
   };
 }
 
@@ -668,7 +749,7 @@ function withRecovered(end: SyncOutcome, recovered: Done | undefined): SyncOutco
     sent: end.sent + recovered.sent,
     received: end.received + recovered.received,
     notes: end.notes + recovered.notes,
-    agentsChanged: end.agentsChanged || recovered.agentsChanged,
+    generatedStale: end.generatedStale || recovered.generatedStale,
   };
 }
 
@@ -677,7 +758,7 @@ export async function signedIn(io: Io): Promise<boolean> {
   const origin = serverOrigin(io.env);
   if (origin === undefined) return false;
   const read = await readCredentials(io.env);
-  return read.ok && read.servers[origin] !== undefined;
+  return read.ok && signIns(read, origin).length > 0;
 }
 
 /** `work` under the store's lock; a lock that stays busy is the outcome busy. */
@@ -726,19 +807,88 @@ async function finishCarried(
   return { kind: "lost", unwritten: open.entries.length, taken: true };
 }
 
-/** Syncs the project at `root` with the company of this device's token. */
-export async function syncProject(root: string, io: Io): Promise<SyncOutcome> {
+/**
+ * The sign-in for a folder that was never synced, when this device has several: each Desk is
+ * asked, and only a Desk with the name in company.md is the folder's. When none has it, a single
+ * empty Desk is the one a first import can go to. Anything else is not guessed.
+ */
+async function deskFor(
+  root: string,
+  io: Io,
+  origin: string,
+  list: Credential[],
+): Promise<Credential | SyncOutcome> {
+  const local = await readLocal(root);
+  if ("issues" in local) return { kind: "issues", issues: local.issues };
+  if (local.companyIssues.length > 0) return { kind: "issues", issues: local.companyIssues };
+  const name = local.state.company?.name;
+  if (name === undefined) return { kind: "which_company", count: list.length };
+  const named: Credential[] = [];
+  const empty: Credential[] = [];
+  let other: string | undefined;
+  let failure: SyncOutcome | undefined;
+  for (const credential of list) {
+    const pulled = await pullState(io, origin, credential.token);
+    if (!pulled.ok) {
+      failure ??= failed(pulled, new URL(origin).host);
+      continue;
+    }
+    const desk = pulled.data.state.company?.name;
+    if (desk !== undefined && sameName(desk, name)) named.push(credential);
+    else if (isEmpty(pulled.data.state)) empty.push(credential);
+    else other ??= desk;
+  }
+  const [own] = named;
+  if (own !== undefined && named.length === 1) return own;
+  // A Desk that did not answer could be this folder's, so an empty one is not taken for it.
+  if (named.length === 0 && failure !== undefined) return failure;
+  const [free] = empty;
+  if (named.length === 0 && free !== undefined && empty.length === 1) return free;
+  if (named.length === 0 && empty.length === 0 && other !== undefined) {
+    return { kind: "other_name", file: name, desk: other };
+  }
+  return { kind: "which_company", count: list.length };
+}
+
+/**
+ * Syncs the project at `root` with the company it belongs to, by the one of this device's
+ * sign-ins that is its own (bound.ts). `auto` is a sync that runs
+ * by itself (`upstairs mcp`, after a write), which never connects a new folder.
+ */
+export async function syncProject(
+  root: string,
+  io: Io,
+  opts: { auto?: boolean } = {},
+): Promise<SyncOutcome> {
   const origin = serverOrigin(io.env);
   if (origin === undefined) return { kind: "bad_url" };
   const host = new URL(origin).host;
   const read = await readCredentials(io.env);
   if (!read.ok) return { kind: "credentials", read };
-  const credential = read.servers[origin];
-  if (credential === undefined) return { kind: "signed_out", host };
+  const list = signIns(read, origin);
+  if (list.length === 0) return { kind: "signed_out", host };
   const folder = await kindOf(join(root, FOLDER));
   if (folder === "absent") return { kind: "no_folder" };
   if (folder !== "dir") return { kind: "not_a_folder" };
   if (!(await stateFolderSafe(root))) return { kind: "state_linked" };
+  // Whose folder this is comes before any request: another company's folder sends nothing.
+  const owner = await folderOwner(root);
+  if (owner.kind === "broken") return { kind: "owner_unknown" };
+  const bound = owner.kind === "company" ? owner.id : undefined;
+  // Whatever is in it: a second company's new project would fill with the first one's files.
+  if (bound === undefined && opts.auto === true) return { kind: "never_synced" };
+  let credential = ownSignIn(owner, list);
+  if (owner.kind === "company" && credential === undefined) {
+    return owner.origin === origin
+      ? { kind: "other_company", desk: undefined }
+      : { kind: "other_server", from: new URL(owner.origin).host, host };
+  }
+  if (credential === undefined && list.length === 1) credential = list[0];
+  if (credential === undefined) {
+    const found = await deskFor(root, io, origin, list);
+    if ("kind" in found) return found;
+    credential = found;
+  }
 
   const store = new FolderStore(root, { lockWaitMs: LOCK_WAIT_MS });
   let last: SyncOutcome = { kind: "stale" };
@@ -746,6 +896,7 @@ export async function syncProject(root: string, io: Io): Promise<SyncOutcome> {
   let recovered: Done | undefined;
   for (let attempt = 1; attempt <= SYNC_ROUNDS; attempt += 1) {
     if (last.kind === "try_again" && attempt > 1) await io.sleep(last.waitMs);
+    const before = await baseRevision(root);
     const pulled = await pullState(io, origin, credential.token);
     if (!pulled.ok) {
       last = failed(pulled, host);
@@ -753,15 +904,43 @@ export async function syncProject(root: string, io: Io): Promise<SyncOutcome> {
       return withRecovered(last, recovered);
     }
     const pull = pulled.data;
-    const pending = await locked(store, (lock) => recover(root, io, origin, pull, lock));
-    if (pending.kind === "carry") return finishCarried(store, root, io, origin, pending.carry);
+    // The server's own word on the token's company, before anything is read or sent.
+    if (bound !== undefined && bound !== pull.company_id) {
+      return withRecovered({ kind: "other_company", desk: pull.state.company?.name }, recovered);
+    }
+    // Another sync of this folder (a second tool's server) can pull later and write first. Its
+    // base is then newer than this pull, and merging the older one over it would take back what
+    // it brought. A base that was newer before the GET is a server set back, which is merged.
+    const overtaken = async (): Promise<boolean> => {
+      const now = await baseRevision(root);
+      return now !== undefined && now > pull.revision && now !== before;
+    };
+    const pending = await locked(store, async (lock) =>
+      (await overtaken()) ? ({ kind: "stale" } as const) : recover(root, io, origin, pull, lock),
+    );
+    if (pending.kind === "stale") {
+      last = pending;
+      continue;
+    }
+    if (pending.kind === "carry") {
+      const end = await finishCarried(store, root, io, origin, pending.carry);
+      if (!synced(end)) return end;
+      // Finished without the network: the Desk's later changes still wait for a round.
+      recovered = end;
+      last = { kind: "stale" };
+      continue;
+    }
     if (pending.kind !== "none") {
       if (!synced(pending)) return pending;
       recovered = pending;
     }
-    const end = await locked(store, (lock) =>
-      round({ root, io, origin, token: credential.token, host, pull, lock }),
-    );
+    const end = await locked(store, async (lock) => {
+      if (await overtaken()) return { kind: "stale" } as const;
+      return round({
+        ...{ root, io, origin, token: credential.token, host, pull, lock },
+        bound: bound !== undefined,
+      });
+    });
     // The server took this round: it is finished, never merged and sent again.
     if (end.kind === "carry") {
       return withRecovered(await finishCarried(store, root, io, origin, end.carry), recovered);

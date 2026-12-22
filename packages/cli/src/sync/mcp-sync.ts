@@ -1,3 +1,4 @@
+import { parseSyncFile, SYNC_FILE } from "@upstairs/core";
 import type { Change, CompanyStore, LoadResult } from "@upstairs/core/mcp";
 import { failureLine, regenerateAfterSync } from "../commands/sync.ts";
 import { copy } from "../copy.ts";
@@ -5,9 +6,12 @@ import type { Io } from "../io.ts";
 import { oneLine } from "../text.ts";
 import { credentialsLine, signedInHere } from "./after-write.ts";
 import { syncProject, type SyncOutcome } from "./engine.ts";
+import { stateText } from "./state-files.ts";
 
 // `upstairs mcp`'s sync (call 358): when this device is signed in, the server syncs at its start
-// and within 5 seconds after a write, one sync per burst of writes. Every line goes to stderr,
+// within 5 seconds after a write, one sync per burst of writes, and before a read tool answers
+// (row 1 of the plan to 2027-01-19), so an open session and a new one see what the founder
+// decided on the Desk at their next call. Every line goes to stderr,
 // which the tool keeps in its server log: stdout carries only the protocol. A failed sync is one
 // line and never fails a tool call; the next write or the next start tries again. Signed out,
 // nothing here runs, so the server makes no network call (spec 7.2, decision 145).
@@ -15,7 +19,26 @@ import { syncProject, type SyncOutcome } from "./engine.ts";
 /** After a write, the sync waits this long for more writes, so a burst is one sync. */
 export const SYNC_DELAY_MS = 1_000;
 
+/** How long a read tool waits for the sync before it answers from the files as they are. */
+export const READ_WAIT_MS = 3_000;
+/** Reads this close together share one sync: the server allows a device 60 requests a minute. */
+export const READ_SHARE_MS = 2_000;
+/** After the server said too many, reads answer from the files for this long. */
+export const READ_PAUSE_MS = 30_000;
+
+/** A moment on two clocks: the steady one stops while a laptop sleeps, the wall clock can jump. */
+type Moment = { steady: number; wall: number };
+const moment = (): Moment => ({ steady: performance.now(), wall: Date.now() });
+/** The milliseconds since `then`, by whichever clock says more. */
+const since = (then: Moment): number =>
+  Math.max(performance.now() - then.steady, Math.abs(Date.now() - then.wall));
+
 export type McpSync = {
+  /**
+   * Waits until the files hold the Desk's state of now, at most READ_WAIT_MS: undefined when
+   * they do, else the time of the last sync that went through (null before the first one).
+   */
+  fresh(): Promise<{ last_synced: string | null } | undefined>;
   /** A tool wrote to upstairs/: sync within SYNC_DELAY_MS, or after the sync that runs now. */
   written(): void;
   /** Runs a pending sync now and waits for it, as the server stops. */
@@ -48,25 +71,59 @@ export async function syncOnce(
   io: Io,
   failed: (reason: string) => string,
 ): Promise<boolean> {
+  return (await syncQuietly(root, io, failed)) === "done";
+}
+
+/**
+ * syncOnce's work: `stale_files` when the sync went through but the generated files did not.
+ * `filesOld` updates them even when this sync changed nothing, after such a failure.
+ */
+async function syncQuietly(
+  root: string,
+  io: Io,
+  failed: (reason: string) => string,
+  filesOld = false,
+): Promise<"done" | "stale_files" | "failed" | "too_many"> {
   try {
-    const outcome = await syncProject(root, io);
+    const outcome = await syncProject(root, io, { auto: true });
     const line = reason(outcome);
     if (line !== undefined) {
       io.err(failed(line));
-      return false;
+      const last = outcome.kind === "partial" ? outcome.failure : outcome;
+      return last.kind === "too_many" ? "too_many" : "failed";
     }
-    if (outcome.kind !== "synced") return true;
+    if (outcome.kind !== "synced") return "done";
     if (outcome.notes > 0) io.err(copy.sync.conflicted(outcome.notes));
-    if (outcome.agentsChanged && !(await regenerateAfterSync(root, io, true))) {
+    if ((outcome.generatedStale || filesOld) && !(await regenerateAfterSync(root, io, true))) {
       io.err(failed(copy.sync.generatedFailed));
-      return false;
+      return "stale_files";
     }
-    return true;
+    return "done";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.err(failed(oneLine(message)));
-    return false;
+    return "failed";
   }
+}
+
+/** Whether `work` ends within `ms`. */
+async function within(ms: number, work: Promise<void> | undefined): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([Promise.resolve(work).then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** When this folder last synced, from `.upstairs/sync.json`. */
+async function lastSynced(root: string): Promise<string | null> {
+  const text = await stateText(root, SYNC_FILE);
+  const read = text === undefined ? undefined : parseSyncFile(text);
+  return read?.ok ? read.value.synced_at : null;
 }
 
 class Scheduler implements McpSync {
@@ -76,6 +133,12 @@ class Scheduler implements McpSync {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #dirty = false;
+  /** When the running sync began, and the last one that ended. */
+  #began = moment();
+  #last: { began: Moment; ok: boolean } | undefined;
+  #tooMany: Moment | undefined;
+  /** The generated files missed a change; each sync tries again until they have it. */
+  #filesOld = false;
 
   constructor(root: string, io: Io, delayMs: number) {
     this.#root = root;
@@ -100,6 +163,26 @@ class Scheduler implements McpSync {
     await this.settled();
   }
 
+  async fresh(): Promise<{ last_synced: string | null } | undefined> {
+    const asked = moment();
+    const old = async (): Promise<{ last_synced: string | null }> => ({
+      last_synced: await lastSynced(this.#root),
+    });
+    // A sync that hangs already had its wait; each further read would add 3 seconds more.
+    if (this.#running !== undefined && since(this.#began) >= READ_WAIT_MS) return old();
+    if (this.#tooMany !== undefined && since(this.#tooMany) < READ_PAUSE_MS) return old();
+    for (;;) {
+      // Only a sync that began about now, or later, has read what the Desk holds now.
+      const last = this.#last;
+      if (last !== undefined && since(last.began) - since(asked) <= READ_SHARE_MS) {
+        return last.ok ? undefined : old();
+      }
+      if (this.#running === undefined) this.#start();
+      const left = READ_WAIT_MS - since(asked);
+      if (left <= 0 || !(await within(left, this.#running))) return old();
+    }
+  }
+
   async settled(): Promise<void> {
     while (this.#running !== undefined) await this.#running;
   }
@@ -111,6 +194,7 @@ class Scheduler implements McpSync {
       this.#dirty = true;
       return;
     }
+    this.#began = moment();
     this.#running = this.#once().finally(() => {
       this.#running = undefined;
       if (this.#dirty) {
@@ -121,7 +205,12 @@ class Scheduler implements McpSync {
   }
 
   async #once(): Promise<void> {
-    await syncOnce(this.#root, this.#io, copy.sync.mcpFailed);
+    const began = this.#began;
+    const end = await syncQuietly(this.#root, this.#io, copy.sync.mcpFailed, this.#filesOld);
+    const ok = end === "done" || end === "stale_files";
+    if (ok) this.#filesOld = end === "stale_files";
+    this.#tooMany = end === "too_many" ? moment() : undefined;
+    this.#last = { began, ok };
   }
 }
 

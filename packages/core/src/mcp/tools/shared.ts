@@ -131,7 +131,10 @@ export function writtenSource(
 ): string {
   const own = lineText(connection);
   if (own === "") throw new Error("the connection gave no source");
-  const named = over.agent === undefined ? own : `${over.agent} via ${own}`;
+  // "upstairs …" is how the Desk and the CLI sign what the founder did himself (isConfirmed), so
+  // no client gets there by its name.
+  const connected = /^upstairs\b/iu.test(own) ? `client ${own}` : own;
+  const named = over.agent === undefined ? connected : `${over.agent} via ${connected}`;
   const full = lineText(over.extra === undefined ? named : `${named}, ${over.extra}`);
   return Array.from(full).slice(0, SOURCE_MAX).join("").trimEnd();
 }

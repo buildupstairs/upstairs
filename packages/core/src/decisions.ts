@@ -39,6 +39,31 @@ export const DecisionSchema = z
 
 export type Decision = z.output<typeof DecisionSchema>;
 
+/** The source of a choice on the Desk or with `upstairs desk choose`: the card's code. */
+const CHOSEN = /^upstairs desk [A-Z][0-9]+$/;
+/** The founder's own commands that log what they did to the team and the skills. */
+const BOOKKEEPING: ReadonlySet<string> = new Set([
+  "upstairs team accept",
+  "upstairs team remove",
+  "upstairs skills import",
+]);
+
+/**
+ * Whether the founder confirmed the decision with his own click or command: a choice on a card,
+ * an entry marked `confirmed: founder` (`upstairs decide`), or a team or skill command. A decision a tool saved because the
+ * founder said it in a chat is the tool's report: its source names the tool.
+ */
+export function isConfirmed(decision: Decision): boolean {
+  return (
+    decision.confirmed === "founder" || CHOSEN.test(decision.source) || isBookkeeping(decision)
+  );
+}
+
+/** A line about the team or a skill, which the agent files and AGENTS.md's team already show. */
+export function isBookkeeping(decision: Decision): boolean {
+  return decision.origin === "founder" && BOOKKEEPING.has(decision.source);
+}
+
 export function parseDecisions(text: string, path: string): Result<Decision[]> {
   const log = parseLog(text, path, "Decisions", "## D1 · 2026-11-08 · founder");
   if (!log.ok) return log;

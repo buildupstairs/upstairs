@@ -13,6 +13,11 @@ import { refuseCredentials } from "./login.ts";
 // prints what moved and what conflicted, and runs team apply's generators when an agent
 // changed. `upstairs mcp` runs the same sync (mcp-sync.ts).
 
+/** A company's name in a line: one line, without control characters. */
+export function shownName(name: string | undefined): string | undefined {
+  return name === undefined ? undefined : printable(oneLine(name));
+}
+
 /**
  * The line a sync that did not go through prints, one per outcome, so `upstairs mcp` can log it
  * as one line too. Undefined for the outcomes that went through and those with their own lines.
@@ -32,6 +37,20 @@ export function failureLine(outcome: SyncOutcome): string | undefined {
       return s.stateLinked;
     case "no_company":
       return s.noCompany;
+    case "other_company":
+      return s.otherCompany(shownName(outcome.desk));
+    case "other_name":
+      return s.otherName(shownName(outcome.file) ?? "", shownName(outcome.desk) ?? "");
+    case "other_server":
+      return s.otherServer(outcome.from, outcome.host);
+    case "owner_unknown":
+      return s.ownerUnknown;
+    case "no_name":
+      return outcome.missing === "file" ? s.noFileName : s.noDeskName;
+    case "which_company":
+      return s.whichCompany(outcome.count);
+    case "never_synced":
+      return s.neverSynced;
     case "offline":
       return s.offline(outcome.host);
     case "unauthorized":
@@ -80,7 +99,7 @@ export function failureLine(outcome: SyncOutcome): string | undefined {
   }
 }
 
-/** Runs team apply's generators after an agent changed; false when they could not run. */
+/** Runs team apply's generators after the company, plan, team or decisions changed; false when they could not run. */
 export async function regenerateAfterSync(root: string, io: Io, quiet: boolean): Promise<boolean> {
   let result;
   try {
@@ -114,7 +133,7 @@ async function report(root: string, outcome: SyncOutcome, io: Io): Promise<numbe
       const d = outcome.done;
       io.out(d.kind === "imported" ? s.finishedImport : s.finishedFirst(d.sent, d.received));
       if (d.kind === "synced" && d.notes > 0) io.out(s.conflicted(d.notes));
-      if (d.kind === "synced" && d.agentsChanged) await regenerateAfterSync(root, io, false);
+      if (d.kind === "synced" && d.generatedStale) await regenerateAfterSync(root, io, false);
       io.err(s.restStopped);
       const code = await report(root, outcome.failure, io);
       return code === 0 ? 1 : code;
@@ -133,7 +152,7 @@ async function report(root: string, outcome: SyncOutcome, io: Io): Promise<numbe
           : s.synced(outcome.sent, outcome.received),
       );
       if (outcome.notes > 0) io.out(s.conflicted(outcome.notes));
-      if (outcome.agentsChanged && !(await regenerateAfterSync(root, io, false))) {
+      if (outcome.generatedStale && !(await regenerateAfterSync(root, io, false))) {
         io.err(s.generatedFailed);
         return 1;
       }

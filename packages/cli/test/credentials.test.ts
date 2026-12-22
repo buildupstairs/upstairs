@@ -6,6 +6,7 @@ import {
   readCredentials,
   removeCredential,
   saveCredential,
+  signIns,
   serverOrigin,
   type Credential,
 } from "../src/credentials.ts";
@@ -119,7 +120,7 @@ describe("writing and reading", () => {
 
   it("reads no file as no credential", async () => {
     const read = await readCredentials({ XDG_CONFIG_HOME: await home() });
-    expect(read).toEqual({ ok: true, servers: {} });
+    expect(read).toEqual({ ok: true, servers: {}, more: {} });
   });
 
   it("removes one origin, and the file with the last", async () => {
@@ -127,14 +128,47 @@ describe("writing and reading", () => {
     const env = { XDG_CONFIG_HOME: dir };
     await saveCredential(env, "https://buildupstairs.com", credential());
     await saveCredential(env, "http://localhost:3000", credential());
-    await removeCredential(env, "http://localhost:3000");
+    await removeCredential(env, "http://localhost:3000", credential().companyId);
     const read = await readCredentials(env);
     if (!read.ok) throw new Error(read.reason);
     expect(Object.keys(read.servers)).toEqual(["https://buildupstairs.com"]);
-    await removeCredential(env, "https://buildupstairs.com");
+    await removeCredential(env, "https://buildupstairs.com", credential().companyId);
     await expect(lstat(credentialsPath(env))).rejects.toThrow();
     // Removing what is not there is fine.
-    await removeCredential(env, "https://buildupstairs.com");
+    await removeCredential(env, "https://buildupstairs.com", credential().companyId);
+  });
+});
+
+describe("two companies on one computer", () => {
+  const ORIGIN = "https://buildupstairs.com";
+  const harbor = { ...credential("h".repeat(43)), companyId: "harbor", companyName: "Harbor" };
+
+  it("keeps both, the last sign-in first, where an older CLI looks for it", async () => {
+    const env = { XDG_CONFIG_HOME: await home() };
+    await saveCredential(env, ORIGIN, credential());
+    // One sign-in is the file every version of the CLI writes.
+    const alone = JSON.parse(await readFile(credentialsPath(env), "utf8")) as object;
+    expect(Object.keys(alone)).toEqual(["version", "servers"]);
+    await saveCredential(env, ORIGIN, harbor);
+    const read = await readCredentials(env);
+    if (!read.ok) throw new Error(read.reason);
+    expect(signIns(read, ORIGIN)).toEqual([harbor, credential()]);
+    expect(read.servers[ORIGIN]).toEqual(harbor);
+    expect(await mode(credentialsPath(env))).toBe(0o600);
+  });
+
+  it("replaces a company's own sign-in only, and removes one of them only", async () => {
+    const env = { XDG_CONFIG_HOME: await home() };
+    await saveCredential(env, ORIGIN, credential());
+    await saveCredential(env, ORIGIN, harbor);
+    await saveCredential(env, ORIGIN, credential("n".repeat(43)));
+    let read = await readCredentials(env);
+    if (!read.ok) throw new Error(read.reason);
+    expect(signIns(read, ORIGIN).map((c) => c.token[0])).toEqual(["n", "h"]);
+    await removeCredential(env, ORIGIN, credential().companyId);
+    read = await readCredentials(env);
+    if (!read.ok) throw new Error(read.reason);
+    expect(signIns(read, ORIGIN)).toEqual([harbor]);
   });
 });
 
@@ -163,7 +197,9 @@ describe("refusing an unsafe file", () => {
     await expect(saveCredential(env, "http://localhost:3000", credential())).rejects.toThrow(
       /credentials/,
     );
-    await expect(removeCredential(env, "https://buildupstairs.com")).rejects.toThrow(/credentials/);
+    await expect(
+      removeCredential(env, "https://buildupstairs.com", credential().companyId),
+    ).rejects.toThrow(/credentials/);
     expect(await mode(credentialsPath(env))).toBe(0o644);
   });
 

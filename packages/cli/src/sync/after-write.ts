@@ -1,5 +1,5 @@
 import { copy } from "../copy.ts";
-import { readCredentials, serverOrigin, type CredentialsRead } from "../credentials.ts";
+import { readCredentials, serverOrigin, signIns, type CredentialsRead } from "../credentials.ts";
 import type { Io } from "../io.ts";
 import { oneLine } from "../text.ts";
 import { printable } from "../zip.ts";
@@ -36,7 +36,7 @@ export async function signedInHere(io: Io, failed: (reason: string) => string): 
     io.err(failed(credentialsLine(read)));
     return false;
   }
-  return read.servers[origin] !== undefined;
+  return signIns(read, origin).length > 0;
 }
 
 /**

@@ -46,7 +46,8 @@ function clientSource(name: string | undefined): string {
  * With `sync` (this device is signed in, call 358), every write that lands
  * tells the sync, which runs within 5 seconds, and a write waits for the
  * lock longer than a sync's request can take, so it never answers `busy`
- * over a sync; without it the store is the folder's alone and nothing
+ * over a sync. A read tool syncs first, for at most READ_WAIT_MS (`McpSync.fresh`);
+ * without `sync` the store is the folder's alone and nothing
  * reaches the network.
  *
  * When `UPSTAIRS_MCP_TRACE` names a file (relative to `io.cwd`), it gets one
@@ -67,6 +68,8 @@ export function mcpContext(
       : new FolderStore(root, { lockWaitMs: SYNC_LOCK_WAIT_MS });
   const ctx: ToolContext = {
     store: sync === undefined ? folder : syncingStore(folder, sync),
+    // A read tool answers from the Desk's state of now, or says how old its state is.
+    ...(sync === undefined ? {} : { refresh: () => sync.fresh() }),
     today: () => localDate(io.now()),
     thisWeek: () => localWeekStart(io.now()),
     // A client on the 2026-07-28 protocol names itself in each request's envelope, which

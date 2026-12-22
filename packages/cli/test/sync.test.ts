@@ -99,7 +99,56 @@ async function until(check: () => boolean): Promise<void> {
 const file = (root: string, path: string): Promise<string> =>
   readFile(join(root, "upstairs", path), "utf8");
 
+describe("a misspelt known field (0.1.2 keeps unknown keys)", () => {
+  it.each([
+    ["plan.md", "\nitems:\n", "\nitem:\n", "items is gone"],
+    ["agents/juno.md", "\nschedule:", "\nschedulee:", "schedule is gone"],
+    ["agents/juno.md", "\nskills:\n", "\nskill:\n", "skills is gone"],
+  ])("stops the sync in %s and deletes nothing on the Desk (%s)", async (path, from, to, line) => {
+    const w = await world();
+    expect((await sync(w)).code).toBe(0);
+    const held = structuredClone(w.server.state());
+    const pushes = w.server.pushes().length;
+    const text = await file(w.root, path);
+    expect(text).toContain(from);
+    await writeFile(join(w.root, "upstairs", path), text.replace(from, to));
+    const { code, io } = await sync(w);
+    expect(code).toBe(1);
+    expect([...io.stdout, ...io.stderr].join("\n")).toContain(line);
+    expect(w.server.pushes()).toHaveLength(pushes);
+    expect(w.server.state()).toEqual(held);
+    // Spelt right again, the sync goes on.
+    await writeFile(join(w.root, "upstairs", path), text);
+    expect((await sync(w)).code).toBe(0);
+    expect(w.server.state()).toEqual(held);
+  });
+});
+
 describe("the first sync", () => {
+  it("imports a plan item's tool and unknown keys to no one: the files keep them (plan shares, 0.1.2)", async () => {
+    const w = await world();
+    const plan = join(w.root, "upstairs", "plan.md");
+    const text = await readFile(plan, "utf8");
+    const from = "    agent: juno\n    done: false\n";
+    expect(text).toContain(from);
+    await writeFile(
+      plan,
+      text.replace(from, "    agent: juno\n    tool: codex\n    reach: weekly\n    done: false\n"),
+    );
+    const { code } = await sync(w);
+    expect(code).toBe(0);
+    const pushed = w.server.pushes()[0] as { op: string; state: SyncedState };
+    expect(pushed.op).toBe("import");
+    for (const item of pushed.state.plan?.items ?? []) {
+      expect(item).not.toHaveProperty("tool");
+      expect(item).not.toHaveProperty("unknown");
+      expect(item).not.toHaveProperty("reach");
+    }
+    const after = await readFile(plan, "utf8");
+    expect(after).toContain("    tool: codex\n");
+    expect(after).toContain("    reach: weekly\n");
+  });
+
   it("imports the files once, writes no file of upstairs/, and saves the base", async () => {
     const w = await world();
     const before = await snapshotTree(join(w.root, "upstairs"));
@@ -593,6 +642,32 @@ describe("a later sync", () => {
       await settledOnce(w);
     });
 
+    it("(a2) a field misspelt before the next sync stops it too, and the Desk keeps its plan", async () => {
+      const w = await renumbering();
+      w.server.desk((s) => {
+        s.plan?.items.push({ id: "P9", text: "Added on the Desk", done: false });
+      });
+      w.server.dropAnswerNext();
+      expect((await sync(w)).code).toBe(1);
+      const held = structuredClone(w.server.state());
+      const pushes = w.server.pushes().length;
+      const plan = await file(w.root, "plan.md");
+      const path = join(w.root, "upstairs/plan.md");
+      await writeFile(path, plan.replace("\nitems:\n", "\nitem:\n"));
+      for (let i = 0; i < 2; i += 1) {
+        const { code, io } = await sync(w);
+        expect(code).toBe(1);
+        expect([...io.stdout, ...io.stderr].join("\n")).toContain("items is gone");
+        expect(await exists(join(w.root, PENDING))).toBe(true);
+      }
+      expect(w.server.pushes()).toHaveLength(pushes);
+      // Spelt right again, the round ends and the Desk's items are all there.
+      await writeFile(path, plan);
+      expect((await sync(w)).code).toBe(0);
+      expect(w.server.state()).toEqual(held);
+      expect(await file(w.root, "plan.md")).toContain("Added on the Desk");
+    });
+
     it("(b) the process stopped between the POST and the writes: the next sync finishes it", async () => {
       const w = await renumbering();
       const before = await snapshotTree(w.root);
@@ -975,7 +1050,7 @@ describe("a later sync", () => {
       expect(
         failureLine({
           kind: "partial",
-          done: { kind: "synced", sent: 1, received: 1, notes: 1, agentsChanged: false },
+          done: { kind: "synced", sent: 1, received: 1, notes: 1, generatedStale: false },
           failure: { kind: "offline", host: "h" },
         }),
       ).toBe(copy.sync.partial(copy.sync.offline("h")));
@@ -1058,9 +1133,10 @@ describe("a later sync", () => {
 
     const { code, io } = await sync(w);
     expect(code).toBe(0);
-    expect(io.stdout).toEqual([
+    expect(io.stdout.slice(0, 3)).toEqual([
       "Synced: 0 changes sent, 1 received.",
       "1 change conflicted. Read upstairs/sync-conflicts.md to see which version upstairs kept for each one.",
+      copy.team.wrote("AGENTS.md"),
     ]);
     expect(await file(w.root, "company.md")).toContain("voice: Plain and kind");
     const notes = parseConflicts(await file(w.root, "sync-conflicts.md"), "x");

@@ -565,6 +565,63 @@ describe("unexpected errors", () => {
   });
 });
 
+describe("refresh", () => {
+  const reader = defineTool({
+    name: "get_card",
+    readOnly: true,
+    input: z.object({}),
+    needs: [],
+    run: async (_got, _ctx, state) => ({ message: "Done.", week: state.plan.week_start }),
+  });
+
+  it("runs before a read tool loads, and adds nothing when the state is current", async () => {
+    const order: string[] = [];
+    const store = new MemoryStore(lumenState());
+    const ctx = testContext(
+      {
+        load: () => {
+          order.push("load");
+          return store.load();
+        },
+        apply: (change) => store.apply(change),
+        reviewParked: async () => null,
+      },
+      {
+        refresh: async () => {
+          order.push("refresh");
+          return undefined;
+        },
+      },
+    );
+    const { body } = await reader.call({}, ctx);
+    expect(order).toEqual(["refresh", "load"]);
+    expect(Object.keys(body)).toEqual(["message", "week"]);
+  });
+
+  it("says when an old state was current, as data beside the tool's own answer", async () => {
+    const last_synced = "2026-11-11T09:30:00.000Z";
+    const ctx = testContext(memory().store, { refresh: async () => ({ last_synced }) });
+    const { status, body } = await reader.call({}, ctx);
+    expect(status).toBe("ok");
+    expect(body).toMatchObject({ message: "Done.", desk_sync: { current: false, last_synced } });
+  });
+
+  it("never runs for a write tool or an input that is refused, and never fails a call", async () => {
+    const refresh = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const onError = vi.fn();
+    const ctx = testContext(memory().store, { refresh, onError });
+    await testTool().call({ title: "Pricing page" }, ctx);
+    await reader.call("no object", ctx);
+    expect(refresh).not.toHaveBeenCalled();
+    const { status, body } = await reader.call({}, ctx);
+    expect(status).toBe("ok");
+    expect(body.desk_sync).toEqual({ current: false, last_synced: null });
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("onCall", () => {
   it("reports each call once without content", async () => {
     const entries: unknown[] = [];

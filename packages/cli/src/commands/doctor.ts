@@ -16,6 +16,8 @@ import {
   STALE_LOCK_MS,
   topicLineFacts,
   topicPath,
+  unknownAgentKeys,
+  unknownPlanFields,
   validateFolder,
   type BoundIssue,
   type Issue,
@@ -253,6 +255,23 @@ async function checkSchedules(root: string, report: Report): Promise<void> {
 }
 
 /**
+ * A note for each place with keys this version does not know (0.1.2): the plan's top, a plan item
+ * or an agent file. They stay in the file; not a problem, so doctor passes.
+ */
+async function checkUnknownFields(report: Report, root: string): Promise<void> {
+  const { folder } = await loadFolder(root);
+  const note = (file: string, id: string | undefined, keys: string[]): void =>
+    report.note(copy.doctor.unknownFields(`${FOLDER}/${file}`, id, keys.map(oneLine)));
+  if (folder.plan !== undefined) {
+    for (const { id, keys } of unknownPlanFields(folder.plan)) note("plan.md", id, keys);
+  }
+  for (const agent of folder.agents ?? []) {
+    const keys = unknownAgentKeys(agent);
+    if (keys.length > 0) note(`agents/${agent.slug}.md`, undefined, keys);
+  }
+}
+
+/**
  * The five company topics (C3 1.1): an ok line naming the ones with no file yet (an empty
  * topic is allowed), and a problem for each `quality` or `lessons` line the brief would leave
  * out because it has no known scope. A founder line's problem says the founder decides.
@@ -486,6 +505,7 @@ export async function doctor(args: string[], io: Io): Promise<number> {
   await checkFiles(root, found, report);
   await checkLock(root, io, report);
   await checkSchedules(root, report);
+  await checkUnknownFields(report, root);
   await checkTopics(root, report);
   let expected: Expected;
   try {
