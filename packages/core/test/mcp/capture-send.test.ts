@@ -33,8 +33,11 @@ const NOT_FOUNDER = {
     "Decisions come from the founder. If this is your suggestion, put it on the desk with send_upstairs.",
   fix: "Nothing was saved. Call capture with origin founder only when the founder said or explicitly confirmed this decision in this conversation. For your own suggestion, call send_upstairs with kind decision and 2 or 3 options.",
 };
-const saved = (id: string): string => `Saved as ${id} in the decision log.`;
+const saved = (id: string): string =>
+  `Saved as ${id}, reported. It waits for the founder's yes on the Desk or in the terminal. Until then a confirmed decision that disagrees applies.`;
 const already = (id: string): string => `This decision is already in the decision log as ${id}.`;
+const alreadyReported = (id: string): string =>
+  `This decision is already in the decision log as ${id}, reported. It waits for the founder's yes.`;
 const savedTo = (path: string): string => `Saved to ${path}.`;
 const OPEN_QUESTION = "Saved to memory/open-questions.md as an open question for the founder.";
 const factAlready = (path: string): string => `This fact is already in ${path}.`;
@@ -195,7 +198,7 @@ describe("capture", () => {
     expect(await ok(capture, same, ctx)).toEqual({
       saved: "D3",
       duplicate: true,
-      message: already("D3"),
+      message: alreadyReported("D3"),
     });
     expect(await ok(capture, { ...DECISION, text: BLOG_FIRST }, ctx)).toMatchObject({
       saved: "D4",

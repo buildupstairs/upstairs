@@ -200,6 +200,11 @@ export const SYNC_ERRORS = [
   "not_undoable",
   "undo_expired",
   "not_latest",
+  // /api/sync/settle (decision 795): what settle_decisions and its undo refuse.
+  "decision_not_found",
+  "decision_changed",
+  "not_reported",
+  "event_not_found",
 ] as const;
 export type SyncError = (typeof SYNC_ERRORS)[number];
 

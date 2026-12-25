@@ -1,5 +1,6 @@
 import {
   appendConflicts,
+  decisionStatus,
   NOTE,
   renderAgent,
   renderCompany,
@@ -129,22 +130,98 @@ function addedHeld(sent: SyncRecord, now: SyncRecord | undefined): boolean {
   return now !== undefined && sameIdentity(sent, now);
 }
 
-/** The kinds whose new records take a number the database draws: the ones a resend doubles. */
+/** Whether the founder's yes to this very report stands on the server, under its new number. */
+function confirmedSince(sent: SyncRecord, pull: SyncPull): boolean {
+  if (sent.kind !== "decision") return false;
+  const { id, text } = sent.value;
+  return pull.state.decisions.some((d) => d.source === `upstairs desk ${id}` && d.text === text);
+}
+
+/**
+ * Whether the founder may have settled an added report since (row 6): the server holds its number
+ * without showing it, and did not when the round was sent. No proof by itself, since another
+ * device's report can have taken the number and gone. Only a report is ever settled.
+ */
+function maybeSettled(sent: SyncRecord, pending: Pending, pull: SyncPull): boolean {
+  if (sent.kind !== "decision" || decisionStatus(sent.value) !== "reported") return false;
+  const number = Number(sent.value.id.slice(1));
+  return (
+    (pull.held.decisions ?? []).includes(number) &&
+    !(pending.held.decisions ?? []).includes(number) &&
+    !pull.state.decisions.some((d) => d.id === sent.value.id)
+  );
+}
+
+/** The kinds whose new records take a number the database draws: identity.ts says which is which. */
 const NUMBERED = new Set<SyncRecord["kind"]>(["decision", "idea", "plan_item", "card", "run"]);
+/** The texts a tool or the Desk only adds to: one that goes on from what was sent holds it. */
+const GROWS = new Set(["text", "facts"]);
+
+/** Whether `now` holds the value a round gave a field, or for a growing text, goes on from it. */
+function holdsField(kind: SyncRecord["kind"], field: string, sent: unknown, now: unknown): boolean {
+  if (sameValue(sent, now)) return true;
+  if (typeof sent !== "string" || typeof now !== "string") return false;
+  if (kind === "memory" && field === "updated") return now >= sent;
+  const grows = GROWS.has(field) && (kind === "memory" || kind === "card" || kind === "run");
+  return grows && now.startsWith(sent.trimEnd());
+}
+
+/** Whether the server's record holds each of these fields as the round sent them. */
+function holdsFields(sent: SyncRecord, now: SyncRecord | undefined, fields: string[]): boolean {
+  if (now === undefined || now.kind !== sent.kind) return false;
+  const sentValue = sent.value as Record<string, unknown>;
+  const nowValue = now.value as Record<string, unknown>;
+  return fields.every((f) => holdsField(sent.kind, f, sentValue[f], nowValue[f]));
+}
+
+/** Whether the server holds one change of a round, whatever the Desk added to the record since. */
+function changeHeld(change: RecordChange, now: SyncRecord | undefined, pull: SyncPull): boolean {
+  const { before, after } = change;
+  // A removal: gone, or a card, which the server dismisses and never deletes.
+  if (after === undefined) {
+    return now === undefined || (now.kind === "card" && now.value.status !== "open");
+  }
+  if (before === undefined) {
+    if (NUMBERED.has(after.kind)) return addedHeld(after, now) || confirmedSince(after, pull);
+    return holdsFields(after, now, Object.keys(after.value));
+  }
+  const old = before.value as Record<string, unknown>;
+  const value = after.value as Record<string, unknown>;
+  const fields = [...new Set([...Object.keys(old), ...Object.keys(value)])];
+  const changed = fields.filter((f) => !sameValue(old[f], value[f]));
+  return holdsFields(after, now, changed);
+}
+
+/**
+ * Whether a legitimate change since can have taken a record of the round out of the pulled
+ * state, so that its absence says nothing either way. There are two: the state shows one week,
+ * so a plan or an item of an older week is not in it (call 233), and the founder can have
+ * settled a report (maybeSettled). The server never deletes a card, and an idea, a run, a topic
+ * or an agent that another computer's files removed is not told from one that never arrived.
+ */
+function maybeGone(change: RecordChange, pending: Pending, pull: SyncPull): boolean {
+  const record = change.after ?? change.before;
+  if (record === undefined) return false;
+  const week =
+    record.kind === "plan"
+      ? record.value.week_start
+      : record.kind === "plan_item"
+        ? record.week_start
+        : undefined;
+  if (week !== undefined) return week < (pull.state.plan?.week_start ?? "");
+  return change.before === undefined && maybeSettled(record, pending, pull);
+}
 
 /**
  * Whether the server took the pending round. apply_sync runs as one transaction, so the round
- * was taken whole or not at all. A revision that has not moved since the round rested on it
- * took nothing. A round that added numbered records: every added decision must be on the server
- * as it was sent (decisions are append-only: nobody rewords or discards one later, so a taken
- * round always passes), and without added decisions any one added idea, plan item, card or run
- * as it was sent (addedHeld) proves it, whatever the Desk did to it since: a resend would double
- * it. A round without additions is taken when the state holds every change as it was sent; when
- * the Desk changed one since, the round counts as not taken and the normal round sends it
- * again, which is a conflict like any other (the database wins, the file's value goes to a note)
- * and doubles nothing. A removal holds when the record is gone or, for a card (the server
- * dismisses cards, never deletes them), closed. An import is taken when the state holds each
- * record it sent.
+ * was taken whole or not at all, but one record that is there proves nothing: two computers can
+ * hold it through git, and the other one sent it. So every change of the round must be there
+ * (changeHeld), but for one a legitimate change can have removed since (maybeGone), and at least
+ * one must be there. Whenever that is not certain, the round counts as not taken: the files take
+ * its numbers (knownState), and the normal round sends what the server does not hold. A field the
+ * Desk changed since is a conflict like any other with its note, and nothing leaves the files
+ * that the server never had. A revision that has not moved since the round rested on it took nothing.
+ * An import is taken when the state holds each record it sent.
  */
 export function pendingTaken(pending: Pending, pull: SyncPull): boolean {
   if (pull.revision <= pending.rests_on) return false;
@@ -155,18 +232,86 @@ export function pendingTaken(pending: Pending, pull: SyncPull): boolean {
       return now !== undefined && sameValue(now, r);
     });
   }
-  const added = pending.sent.flatMap((c) =>
-    c.before === undefined && c.after !== undefined && NUMBERED.has(c.after.kind) ? [c.after] : [],
+  const held = pending.sent.map((change) => changeHeld(change, records.get(change.key), pull));
+  return (
+    held.includes(true) &&
+    pending.sent.every((change, i) => held[i] || maybeGone(change, pending, pull))
   );
-  const decisions = added.filter((r) => r.kind === "decision");
-  if (decisions.length > 0) return decisions.every((r) => addedHeld(r, records.get(r.key)));
-  if (added.length > 0) return added.some((r) => addedHeld(r, records.get(r.key)));
-  return pending.sent.every((change) => {
-    const now = records.get(change.key);
-    if (change.after !== undefined) return now !== undefined && sameValue(now, change.after);
-    if (now === undefined) return true;
-    return now.kind === "card" && now.value.status !== "open";
-  });
+}
+
+/**
+ * Whether the server holds a change exactly as the round sent it, or settled it since. An added
+ * record it holds with other fields counts as not known: the next merge knows it by its identity
+ * and notes what differs.
+ */
+function changeKnown(change: RecordChange, now: SyncRecord | undefined, pull: SyncPull): boolean {
+  const { before, after } = change;
+  if (before !== undefined || after === undefined || !NUMBERED.has(after.kind)) {
+    return changeHeld(change, now, pull);
+  }
+  return holdsFields(after, now, Object.keys(after.value)) || confirmedSince(after, pull);
+}
+
+const LISTS = {
+  agent: "agents",
+  memory: "memory",
+  decision: "decisions",
+  idea: "parked",
+  card: "desk",
+  run: "runs",
+} as const satisfies Partial<Record<SyncRecord["kind"], keyof SyncedState>>;
+
+/** The list with `entry` in the place of the entry of its key, or without that entry. */
+function withEntry<T>(list: T[], keyOf: (entry: T) => string, key: string, entry?: T): T[] {
+  const rest = list.filter((e) => keyOf(e) !== key);
+  return entry === undefined ? rest : [...rest, entry];
+}
+
+/** The state before one change of a round, as the server held the record then. */
+function undone(state: SyncedState, { before, after }: RecordChange): SyncedState {
+  const record = before ?? after;
+  if (record === undefined) return state;
+  const { company: _company, plan: _plan, ...lists } = state;
+  if (record.kind === "company") {
+    return {
+      ...state,
+      ...(before === undefined ? { company: undefined } : { company: record.value }),
+    };
+  }
+  if (record.kind === "plan") {
+    if (before === undefined) return { ...state, plan: undefined };
+    return { ...state, plan: { ...record.value, items: state.plan?.items ?? [] } };
+  }
+  if (record.kind === "plan_item") {
+    if (state.plan?.week_start !== record.week_start) return state;
+    const entry = before === undefined ? undefined : record.value;
+    const items = withEntry(state.plan.items, (i) => i.id, record.value.id, entry);
+    return { ...state, plan: { ...state.plan, items } };
+  }
+  const name = LISTS[record.kind];
+  type Entry = { id?: string; code?: string; slug?: string };
+  const keyOf = (e: Entry): string => e.id ?? e.code ?? e.slug ?? "";
+  const entry = before === undefined ? undefined : (record.value as Entry);
+  const list = withEntry(lists[name] as Entry[], keyOf, keyOf(record.value), entry);
+  return { ...state, [name]: list };
+}
+
+/**
+ * What the server is known to have of a round that does not count as taken: the state the round
+ * merged with, and each of its changes that stands there now. As the base of the next merge it
+ * leaves the rest of the round as the files' own changes, to be sent, under the numbers the
+ * round gave; `held` are the changes that stand. Undefined when there is nothing to go on: the
+ * revision has not moved, so the server took nothing, or the round was an import.
+ */
+export function knownState(
+  pending: Pending,
+  pull: SyncPull,
+): { state: SyncedState; held: RecordChange[] } | undefined {
+  if (pull.revision <= pending.rests_on || pending.op === "import") return undefined;
+  const records = new Map(stateRecords(pull.state).map((r) => [r.key, r]));
+  const held = pending.sent.filter((c) => changeKnown(c, records.get(c.key), pull));
+  const open = pending.sent.filter((c) => !held.includes(c));
+  return { state: open.reduce(undone, pending.state), held };
 }
 
 /** A record as its file holds it, for a note's losing version. */
@@ -200,10 +345,10 @@ function recordText(record: SyncRecord): string {
  * them from the files too; each gets a note with the file's version, so none leaves without a
  * word. A plan or plan item of a week the state no longer shows is history, not removed.
  */
-export function goneEntries(pending: Pending, pull: SyncPull, date: string): ConflictEntry[] {
+export function goneEntries(sent: RecordChange[], pull: SyncPull, date: string): ConflictEntry[] {
   const keys = new Set(stateRecords(pull.state).map((r) => r.key));
   const week = pull.state.plan?.week_start;
-  return pending.sent.flatMap((change): ConflictEntry[] => {
+  return sent.flatMap((change): ConflictEntry[] => {
     const sent = change.after;
     if (sent === undefined || keys.has(change.key) || sent.kind === "company") return [];
     if (sent.kind === "plan" && sent.value.week_start !== week) return [];

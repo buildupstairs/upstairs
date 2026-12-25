@@ -38,11 +38,12 @@ import type { Io } from "../io.ts";
 import { syncAfterWrite } from "../sync/after-write.ts";
 import { folderOwner, ownSignIn } from "../sync/bound.ts";
 import { oneLine } from "../text.ts";
+import { settleUnsureUndo, undoOnTheDesk, unsettled, type SettledUndo } from "./settle.ts";
 
 // `npx upstairs desk` (call 363, decision 208): the open cards of upstairs/desk.md, newest
 // first; `done` and `drop` close one, `choose` closes a decision card with the founder's choice
 // as a founder decision, as the Desk records it (call 236), and `undo` takes back the last change
-// of `upstairs desk` or `upstairs parked`. A decision card never closes as done: only a choice
+// of `upstairs desk`, `parked`, `decide` or `done`. A decision card never closes as done: only a choice
 // records its decision (principle 4), and `drop` closes it without one, as the Desk's Reject.
 
 /** The reasons of decision 29 as the command line takes them. */
@@ -387,6 +388,8 @@ type Took = {
   decision?: number;
   code?: string;
   unsure?: { id: string; code: string; added: Decision };
+  /** The undo of an answer to a reported decision (settle.ts). */
+  settled: SettledUndo;
 };
 
 /**
@@ -403,7 +406,13 @@ const undo =
     const journal = await readJournal(root);
     if (journal.kind !== "ok") return refused(d.nothingToUndo);
     const changes = journal.journal.changes;
-    const touches = (kind: string): boolean => changes.some((c) => c.kind === kind);
+    const touches = (...kinds: string[]): boolean => changes.some((c) => kinds.includes(c.kind));
+    // The founder's own yes or no, taken back only where he gives it.
+    if (touches("settled", "settled_desk", "item_done") && !io.terminal) {
+      return refused(d.undoNoTerminal);
+    }
+    const answered = changes.find((c) => c.kind === "settled_desk");
+    if (answered?.kind === "settled_desk") return undoOnTheDesk(root, io, answered, took.settled);
 
     const desk = logValue(texts["desk.md"], "desk.md", parseDesk, []);
     const parked = logValue(texts["parked.md"], "parked.md", parseParked, []);
@@ -414,7 +423,9 @@ const undo =
       ["card", desk],
       ["idea", parked],
       ["decision", decisions],
+      ["settled", decisions],
       ["plan_item", plan],
+      ["item_done", plan],
     ] as const) {
       if (touches(kind) && value !== undefined && !value.ok) return withIssues(value.issues);
     }
@@ -444,7 +455,7 @@ const undo =
 
     let cards = desk.ok ? desk.value : [];
     let ideas: ParkedIdea[] = parked.ok ? parked.value : [];
-    const log = decisions.ok ? [...decisions.value] : [];
+    let log = decisions.ok ? [...decisions.value] : [];
     let week = plan?.ok ? plan.value : undefined;
     const out: string[] = [];
     const later: string[] = [];
@@ -469,7 +480,20 @@ const undo =
         if (await reachedDesk(root, here.id)) return refused(d.onDesk(here.id));
         log.pop();
         later.push(d.decisionBack(here.id));
-      } else {
+      } else if (change.kind === "settled") {
+        const back = await unsettled(root, log, change);
+        if (!Array.isArray(back)) return back;
+        log = back;
+        later.push(copy.decide.waitsAgain(change.before.id));
+      } else if (change.kind === "item_done") {
+        const item = week?.items.find((i) => i.id === change.after.id);
+        if (week === undefined || week.week_start !== change.week_start || item === undefined) {
+          return refused(d.changedSince(change.after.id));
+        }
+        if (!sameValue(item, change.after)) return refused(d.changedSince(change.after.id));
+        week = { ...week, items: week.items.map((i) => (i === item ? change.before : i)) };
+        out.push(d.reopened(change.after.id));
+      } else if (change.kind === "plan_item") {
         const item = week?.items.find((i) => i.id === change.added.id);
         if (week === undefined || week.week_start !== change.week_start || item === undefined) {
           return refused(d.changedSince(change.added.id));
@@ -485,10 +509,10 @@ const undo =
     if (touches("idea")) {
       writes.push(["parked.md", rendered(ideas, "parked.md", renderParked, parseParked)]);
     }
-    if (touches("decision")) {
+    if (touches("decision", "settled")) {
       writes.push(["decisions.md", rendered(log, "decisions.md", renderDecisions, parseDecisions)]);
     }
-    if (touches("plan_item") && week !== undefined) {
+    if (touches("plan_item", "item_done") && week !== undefined) {
       writes.push(["plan.md", rendered(week, "plan.md", renderPlan, parsePlan)]);
     }
     return { kind: "write", writes, journal: "drop", out: [...later, ...out] };
@@ -551,13 +575,19 @@ export async function desk(args: string[], io: Io): Promise<number> {
     case "choose":
       return editLogs(root, io, choose(parsed.code, parsed.option, io));
     case "undo": {
-      const took: Took = {};
+      const took: Took = { settled: {} };
       const exit = await editLogs(root, io, undo(root, io, took));
       // After the sync that editLogs ran, so a sync that failed is told first and the line stands.
       if (exit === 0 && took.decision !== undefined && took.code !== undefined) {
         io.out(copy.desk.tookBackSynced(took.code, took.decision));
       }
+      if (exit === 0 && took.settled.took !== undefined) {
+        io.out(copy.decide.waitsAgain(took.settled.took));
+      }
       if (took.unsure !== undefined) return settleUnsure(root, io, took.unsure);
+      if (took.settled.unsure !== undefined) {
+        return settleUnsureUndo(root, io, took.settled.unsure);
+      }
       return exit;
     }
   }

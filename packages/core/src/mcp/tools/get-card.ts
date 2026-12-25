@@ -2,14 +2,14 @@ import { z } from "zod";
 import { defineTool, ToolFailure } from "../frame.ts";
 import { fill } from "../messages.ts";
 import { MESSAGES } from "../texts.ts";
-import { cardCode, newestDecisions } from "./shared.ts";
+import { cardCode, decisionItems } from "./shared.ts";
 
 const DECISIONS = 5;
 
 /**
  * One desk card with what the assistant needs to work on it: its plan item
- * and its agent when they are still there, the company and the newest
- * decisions. A closed card is given too; its status says it is closed.
+ * and its agent when they are still there, the company and the decisions, the
+ * confirmed ones first. A closed card is given too; its status says it is closed.
  */
 export const getCard = defineTool({
   name: "get_card",
@@ -45,7 +45,7 @@ export const getCard = defineTool({
         ? { agent: { slug: agent.slug, name: agent.name, role: agent.role, goal: agent.goal } }
         : {}),
       company: { name: state.company.name, offer: state.company.offer },
-      decisions: newestDecisions(state.decisions, DECISIONS),
+      decisions: decisionItems(state.decisions, DECISIONS),
       message: fill(MESSAGES.GET_CARD_OK, { code: card.code }),
     };
   },

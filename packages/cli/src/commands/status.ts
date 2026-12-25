@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  decisionStatus,
   PLAN_TOOLS,
   FOLDER,
   loadFolder,
   parseSyncFile,
+  reportedDone,
   SYNC_DIR,
   SYNC_FILE,
   type CompanyFolder,
@@ -92,6 +94,41 @@ function deskLines(folder: Partial<CompanyFolder>): string[] {
   return lines;
 }
 
+/** The most reported decisions the list shows, and the most characters of each. */
+const WAITS_MAX = 10;
+const WAITS_CHARS = 160;
+
+/**
+ * What a tool reported and the founder has not answered, each kind with its command: the
+ * decisions, the latest in the log first, and the open items a run finished.
+ */
+function waitsLines(folder: Partial<CompanyFolder>): string[] {
+  const s = copy.status;
+  let isCut = false;
+  const cut = (text: string): string => {
+    const chars = Array.from(oneLine(text));
+    if (chars.length <= WAITS_CHARS) return chars.join("");
+    isCut = true;
+    return `${chars.slice(0, WAITS_CHARS).join("").trimEnd()}…`;
+  };
+  const decisions = (folder.decisions ?? [])
+    .filter((d) => decisionStatus(d) === "reported")
+    .reverse();
+  const lines = decisions
+    .slice(0, WAITS_MAX)
+    .map((d) => s.waitsDecision(d.id, d.date, oneLine(d.source), cut(d.text)));
+  const [first] = decisions;
+  if (decisions.length > WAITS_MAX) lines.push(s.waitsMore(decisions.length - WAITS_MAX));
+  if (first !== undefined) lines.push(s.waitsHow(first.id));
+  if (folder.plan !== undefined) {
+    for (const { item } of reportedDone(folder.plan, folder.runs ?? [])) {
+      lines.push(s.waitsItem(item.id, cut(item.text)), s.waitsItemHow(item.id));
+    }
+  }
+  if (isCut) lines.push(s.waitsCut);
+  return lines.length === 0 ? [] : [s.waitsHeading, ...lines];
+}
+
 /**
  * The last sync of this machine and the conflict notes it wrote (call 354), from
  * `.upstairs/sync.json`, in local time. Nothing before a first sync, or when the file does not
@@ -117,7 +154,7 @@ async function syncLines(root: string): Promise<string[]> {
 
 /**
  * `upstairs status`: prints the company and its floor, the week's plan and
- * which tools read it from AGENTS.md, the team, the open desk cards, the open parked ideas and, after a sync, the
+ * which tools read it from AGENTS.md, what waits for the founder's yes, the team, the open desk cards, the open parked ideas and, after a sync, the
  * last sync and its conflict notes. Reads only; never
  * writes. Returns 1 when there is no company yet or a file has issues, and
  * still prints what it could read.
@@ -141,7 +178,13 @@ export async function status(args: string[], io: Io): Promise<number> {
   for (const issue of issues) io.err(copy.issue(issue.path, oneLine(issue.message)));
   const week = weekLines(folder, io);
   if (folder.plan !== undefined && issues.length === 0) week.push(...(await toolLines(root, io)));
-  const sections = [week, teamLines(folder), deskLines(folder), await syncLines(root)];
+  const sections = [
+    week,
+    waitsLines(folder),
+    teamLines(folder),
+    deskLines(folder),
+    await syncLines(root),
+  ];
   for (const [i, lines] of sections.filter((l) => l.length > 0).entries()) {
     if (i > 0) io.out("");
     for (const line of lines) io.out(line);

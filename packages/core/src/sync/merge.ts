@@ -2,7 +2,7 @@ import { sameCard, sameDecision, sameIdea, samePlanItem, sameRun } from "./ident
 import { stringify } from "yaml";
 import { ROOM_LETTER, ROOMS, type Agent, type Room, wireAgent } from "../agent.ts";
 import type { Company } from "../company.ts";
-import { renderDecisions, type Decision } from "../decisions.ts";
+import { isConfirmed, renderDecisions, type Decision } from "../decisions.ts";
 import type { DeskCard } from "../desk.ts";
 import type { MemoryFile } from "../memory.ts";
 import type { ParkedIdea } from "../parked.ts";
@@ -67,12 +67,19 @@ export const NOTE = {
   filesKept: "Your files' version stays. Your Desk's version is below.",
   renumbered: (from: string, to: string): string =>
     `${from} from your files is now ${to}, because your Desk already holds that number.`,
+  /** The Desk holds this very entry under another number, from another computer's sync. */
+  sameAs: (id: string, twin: string): string =>
+    `${id} says the same as ${twin}, which your Desk already held, so it is there twice.`,
   decisionKept:
     "A recorded decision does not change, so your Desk's version stays. Your files' version is below.",
   decisionBack:
     "Your files removed this decision. A recorded decision stays, so upstairs put it back in your files.",
-  decisionDiscarded:
-    "Your Desk discarded this decision, so upstairs removed it from your files. Your files' version is below.",
+  /**
+   * The database holds the number and does not show it. The sync sees no more than that, so the
+   * note names every way there: a no, a yes under a new number, an undo, another decision.
+   */
+  decisionGone:
+    "Your Desk no longer lists this decision: it was answered or taken back there, or another decision had the number. So upstairs removed it from your files. Your files' version is below. If it should stand, ask your coding agent to record it again.",
   removedInFiles:
     "Your files removed this, and your Desk changed it, so your Desk's version is back in your files.",
   removedInDatabase:
@@ -350,6 +357,17 @@ type Spec<T extends object> = {
    */
   sameWithoutBase?: (a: T, b: T) => boolean;
   /**
+   * Decisions: whether the database's entry is the file's own, confirmed by the founder since
+   * (decision 793). Then the file says nothing that would be lost, and no note is written.
+   */
+  settledSince?: (local: T, remote: T) => boolean;
+  /**
+   * Decisions at a first sync, on a number the database holds and does not show: whether the
+   * file's entry is another decision, which goes on under the next number. Else it may be the
+   * very one the founder settled there, and it leaves the files with a note.
+   */
+  ownOnHeld?: (entry: T) => boolean;
+  /**
    * Cards: desk.md keeps every card with its status, and the server never deletes one. A card
    * the files removed and the database did not change stays in the merged state as this gives
    * it (an open card dismissed, a closed one as it was), so both sides list it alike.
@@ -358,6 +376,9 @@ type Spec<T extends object> = {
   /** Where the files' own new entries go: after the database's (logs), before them (the Desk), or by file name. */
   place: "tail" | "head" | "sorted";
 };
+
+/** An entry's own words; every numbered record has them. */
+const textOf = (entry: object): unknown => (entry as { text?: unknown }).text;
 
 type Context = { notes: ConflictNote[]; renumbered: Renumbered[] };
 
@@ -431,7 +452,7 @@ function mergeList<T extends object>(
       }
       // A decision: the append-only rule below keeps the database's, with the file's in a note.
     }
-    if (mode === "new" && spec.numbered) {
+    if (mode === "new" && spec.numbered && !spec.sameIdentity) {
       // Both sides added this number: the database keeps it (call 353).
       fromRemote.push(rv);
       renumber.add(key);
@@ -439,7 +460,7 @@ function mergeList<T extends object>(
     }
     if (spec.appendOnly) {
       fromRemote.push(rv);
-      if (mode === "none" || !sameValue(lv, bv)) {
+      if ((mode === "none" || !sameValue(lv, bv)) && !spec.settledSince?.(lv, rv)) {
         ctx.notes.push({
           record: key,
           won: "database",
@@ -470,7 +491,7 @@ function mergeList<T extends object>(
         ctx.notes.push({
           record: key,
           won: "database",
-          message: NOTE.decisionDiscarded,
+          message: NOTE.decisionGone,
           lost: spec.entryText
             ? spec.entryText(lv)
             : lostText(differingFields(spec.rules, lv, bv ?? lv)),
@@ -481,12 +502,12 @@ function mergeList<T extends object>(
       ctx.notes.push({ record: key, won: "files", message: NOTE.removedInDatabase });
       continue;
     }
-    if (mode === "none" && spec.appendOnly && held && !renumber.has(key)) {
-      // A decision the database holds and does not show: it discarded it.
+    if (mode === "none" && spec.appendOnly && held && !renumber.has(key) && !spec.ownOnHeld?.(lv)) {
+      // A decision the database holds and does not show: settled there, or another one's number.
       ctx.notes.push({
         record: key,
         won: "database",
-        message: NOTE.decisionDiscarded,
+        message: NOTE.decisionGone,
         lost: spec.entryText
           ? spec.entryText(lv)
           : lostText(differingFields(spec.rules, lv, {} as T)),
@@ -499,6 +520,11 @@ function mergeList<T extends object>(
       renames.set(spec.id(lv), id);
       ctx.renumbered.push({ record: key, from: spec.id(lv), to: id });
       ctx.notes.push({ record: key, won: "database", message: NOTE.renumbered(spec.id(lv), id) });
+      const twin = remote.find((r) => spec.sameIdentity?.(lv, r) && textOf(lv) === textOf(r));
+      if (twin !== undefined) {
+        const message = NOTE.sameAs(id, spec.id(twin));
+        ctx.notes.push({ record: spec.key(moved), won: "files", message });
+      }
       fromFiles.push(moved);
       continue;
     }
@@ -713,6 +739,32 @@ function withFileOnly(
   });
 }
 
+/** The source of a yes to a report (`upstairs desk D4`), with the report's number. */
+const YES = /^upstairs desk (D([1-9][0-9]*))$/;
+/** The source of a choice on a card (`upstairs desk G01`). */
+const CARD_CHOICE = /^upstairs desk [A-Z][0-9]+$/;
+
+/**
+ * Whether a file's decision, on a number the Desk holds and does not show, is the founder's own
+ * and cannot be what the Desk settled under that number (row 6). Only a report is ever settled,
+ * so an entry the founder confirmed is another decision; a report may be the settled one, and
+ * must not ask him twice. A card's choice may be one he took back on the Desk, and so may a yes
+ * when its report waits there again or was settled since; a yes the Desk cannot know is his.
+ */
+function ownOnHeld(entry: Decision, onDesk: readonly Decision[], held: readonly number[]): boolean {
+  if (!isConfirmed(entry)) return false;
+  // There already, under another number.
+  if (onDesk.some((d) => sameDecision(d, entry))) return false;
+  const [, report, number] = YES.exec(entry.source) ?? [];
+  if (report !== undefined) {
+    return (
+      !held.includes(Number(number)) &&
+      !onDesk.some((d) => d.id === report && d.text === entry.text)
+    );
+  }
+  return !CARD_CHOICE.test(entry.source);
+}
+
 /** A decision as decisions.md holds it: its heading, its field lines and its text. */
 function decisionEntry(d: Decision): string {
   return renderDecisions([d]).replace(/^# Decisions\n\n/, "");
@@ -807,6 +859,9 @@ export function mergeState(
       sameIdentity: sameDecision,
       sameWithoutBase: (a, b) =>
         a.date === b.date && a.origin === b.origin && a.source === b.source,
+      ownOnHeld: (d) => ownOnHeld(d, remote.decisions, held.decisions ?? []),
+      settledSince: (lv, rv) =>
+        sameDecision(lv, rv) && lv.confirmed === undefined && rv.confirmed !== undefined,
     },
     hasBase,
     base?.decisions ?? [],

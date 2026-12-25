@@ -5,6 +5,8 @@ import {
   appendConflicts,
   BASE_FILE,
   boundIssues,
+  diffStates,
+  FILE_ONLY_ITEM_FIELDS,
   CONFLICTS_FILE,
   FOLDER,
   loadFolder,
@@ -35,9 +37,11 @@ import {
   type ConflictEntry,
   type HeldNumbers,
   type Issue,
+  type PlanItem,
   type RecordChange,
   type SyncedState,
   type SyncPull,
+  wireItem,
   wireState,
 } from "@upstairs/core";
 import { FolderStore, StoreError, type HeldLock } from "@upstairs/core/mcp";
@@ -52,7 +56,14 @@ import {
 import { copy } from "../copy.ts";
 import type { Io } from "../io.ts";
 import { hasCode, kindOf } from "../skills.ts";
-import { pullState, pushChanges, pushImport, SYNC_TIMEOUT_MS, type Reply } from "./client.ts";
+import {
+  namingTool,
+  pullState,
+  pushChanges,
+  pushImport,
+  SYNC_TIMEOUT_MS,
+  type Reply,
+} from "./client.ts";
 import {
   readStateFile,
   StateFolderLinked,
@@ -63,6 +74,7 @@ import {
 import { folderOwner, ownSignIn, sameName } from "./bound.ts";
 import {
   goneEntries,
+  knownState,
   parsePending,
   PENDING_FILE,
   pendingTaken,
@@ -111,6 +123,9 @@ import {
 // round wrote, or the server refused. A round with no answer keeps it. The next sync reads it
 // under the lock after its GET and finishes it first when the server holds what it sent, or
 // drops it when the server does not, and the normal round sends the changes.
+
+// For `upstairs mcp`'s sync, which reaches the client only through this engine.
+export { namingTool };
 
 export const SYNC_ROUNDS = 3;
 /** How long a sync waits for a tool call that holds the folder's lock. */
@@ -477,6 +492,8 @@ type Carry = {
   companyId: string;
   read: SyncedState;
   state: SyncedState;
+  /** What the server is known to hold, where that is not all of `state`: the new base. */
+  known?: SyncedState;
   revision: number;
   held: HeldNumbers;
   entries: ConflictEntry[];
@@ -643,6 +660,27 @@ async function round(r: Round): Promise<RoundEnd> {
 }
 
 /**
+ * The rebased plan with each item's own fields (`tool`, unknown keys) as the round left them: the
+ * merge takes them by the file's number, which the round may have given to another item. An item
+ * whose own fields the founder changed in the file since keeps his.
+ */
+function withOwnFields(rebased: SyncedState, carry: Carry, local: SyncedState): SyncedState {
+  const { plan } = rebased;
+  if (plan === undefined || carry.state.plan?.week_start !== plan.week_start) return rebased;
+  const own = (item: PlanItem | undefined) =>
+    Object.fromEntries(FILE_ONLY_ITEM_FIELDS.map((f) => [f, item?.[f]]));
+  const at = (state: SyncedState, id: string) => state.plan?.items.find((i) => i.id === id);
+  const items = plan.items.map((item) => {
+    const left = at(carry.state, item.id);
+    const before = at(carry.read, item.id);
+    const now = at(local, item.id);
+    const edited = before !== undefined && now !== undefined && !sameValue(own(before), own(now));
+    return left === undefined || edited ? item : { ...wireItem(item), ...own(left) };
+  });
+  return { ...rebased, plan: { ...plan, items } };
+}
+
+/**
  * Finishes a round the server took, under the lock and without the network. The files may have
  * changed since that round read them; mergeState with its read as the base and its merged state
  * as the database's side rebases those changes on it, renumbering what the server now holds. The
@@ -663,7 +701,10 @@ async function finish(
   // As in a round: the pending round stays until the field is spelt right.
   const misspelt = misspeltFields(carry.read, local.state);
   if (misspelt.length > 0) return { kind: "issues", issues: misspelt };
-  const rebased = mergeState(carry.read, local.state, { ...carry.state, held: carry.held });
+  // Files nobody touched since become the round's state as it is, an item's own fields included.
+  const rebased = sameValue(carry.read, local.state)
+    ? { state: carry.state, toFiles: diffStates(local.state, carry.state), notes: [] }
+    : mergeState(carry.read, local.state, { ...carry.state, held: carry.held });
   const date = localDate(io.now());
   const entries = [...carry.entries, ...rebased.notes.map((note) => ({ ...note, date }))];
   if (!(await lock.confirm())) return { kind: "carry", carry };
@@ -673,9 +714,9 @@ async function finish(
     return { kind: "synced", sent: carry.done.sent, received: 0, notes: 0, generatedStale: true };
   }
   if (!(await stateFolderSafe(root))) return { kind: "state_linked" };
-  await writeFiles(root, rebased.state, rebased.toFiles);
+  await writeFiles(root, withOwnFields(rebased.state, carry, local.state), rebased.toFiles);
   await appendNotes(root, entries);
-  await saveBase(root, io, ids, carry.revision, carry.state, entries.length);
+  await saveBase(root, io, ids, carry.revision, carry.known ?? carry.state, entries.length);
   await dropPending(root, carry.pendingId);
   if (carry.done.kind === "imported") return carry.done;
   return {
@@ -693,8 +734,10 @@ async function finish(
  * pulled state holds what it sent, it is finished first, as a round that lost its lock, with
  * the pulled revision as its base's: the answer that carried its own revision never arrived,
  * and the pulled one is the server's, with the Desk's later changes left for the normal round,
- * since the base is the round's merged state, not the pulled one. When the state does not hold
- * it, the server never took it: the file goes and the normal round sends the changes. A file
+ * since the base is the round's merged state, not the pulled one. When that is not certain, the
+ * files take the round's numbers all the same, but the base only what the server is known to
+ * hold (knownState), so the normal round sends the rest, and nothing the server holds under
+ * those numbers goes twice. When the server took nothing, the file goes. A file
  * that does not read, or names another server or company, goes with one line.
  */
 async function recover(
@@ -717,7 +760,9 @@ async function recover(
     await dropPending(root);
     return { kind: "none" };
   }
-  if (!pendingTaken(pending, pull)) {
+  const taken = pendingTaken(pending, pull);
+  const known = taken ? { state: pending.state, held: pending.sent } : knownState(pending, pull);
+  if (known === undefined) {
     await dropPending(root);
     return { kind: "none" };
   }
@@ -726,11 +771,13 @@ async function recover(
     companyId: pending.company_id,
     read: pending.read,
     state: pending.state,
+    ...(taken ? {} : { known: known.state }),
     revision: pull.revision,
     held: pending.held,
     // What the Desk removed since the round was sent leaves the files with a note.
-    entries: [...pending.entries, ...goneEntries(pending, pull, localDate(io.now()))],
-    done: pending.done,
+    entries: [...pending.entries, ...goneEntries(known.held, pull, localDate(io.now()))],
+    // A round sent again counts there, in the normal round after this.
+    done: taken ? pending.done : { kind: "synced", sent: 0 },
   };
   const end = await finish(root, io, origin, carry, lock);
   // A broken file is no "did not sync": the Desk has the round, kept here for the next sync.

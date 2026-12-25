@@ -26,3 +26,5 @@ export function cliTooOld(raw: string | null, minimum: string = MIN_CLI_VERSION)
   }
   return false;
 }
+
+export * from "./tool.ts";

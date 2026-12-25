@@ -4,7 +4,8 @@ import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { JSONRPCMessage, McpServer } from "@modelcontextprotocol/server";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { FOLDER, localDate, localWeekStart } from "@upstairs/core";
+import { z } from "zod";
+import { FOLDER, localDate, localWeekStart, syncToolOf, type SyncTool } from "@upstairs/core";
 import { createServer, FolderStore, lineText, type ToolContext } from "@upstairs/core/mcp";
 import { stateBrief } from "@upstairs/templates/brief-state";
 import { copy } from "../copy.ts";
@@ -112,15 +113,34 @@ function answeredId(message: JSONRPCMessage): RequestId | undefined {
   return !("method" in message) && "id" in message ? message.id : undefined;
 }
 
+const clientInfo = z.object({ name: z.string() });
+const namedParams = z.union([
+  z.object({ clientInfo }).transform((p) => p.clientInfo.name),
+  z
+    .object({ _meta: z.object({ "io.modelcontextprotocol/clientInfo": clientInfo }) })
+    .transform((p) => p._meta["io.modelcontextprotocol/clientInfo"].name),
+]);
+
+/**
+ * The AI tool a message's client is, from the handshake or the request's envelope; undefined
+ * when the message names no client. Only the fixed list's word is kept, for the sync.
+ */
+function toolOfMessage(message: JSONRPCMessage): SyncTool | undefined {
+  const read = namedParams.safeParse("params" in message ? message.params : undefined);
+  return read.success ? syncToolOf(read.data) : undefined;
+}
+
 /**
  * The SDK's stdio transport, with a promise that settles once it has closed.
  * It keeps the ids of the tool calls it received and has not answered yet.
  * When stdin closes, the SDK would close the connection at once and drop
  * those calls, maybe in the middle of a write that holds the lock, so the
  * transport first waits until they are answered, for at most `finishMs`.
+ * It also keeps which AI tool the client is (`tool`).
  */
 class ClosingTransport extends StdioServerTransport {
   readonly closed: Promise<void>;
+  tool: SyncTool | undefined;
   readonly #finishMs: number;
   readonly #pending = new Set<RequestId>();
   #settle: () => void = () => undefined;
@@ -141,6 +161,7 @@ class ClosingTransport extends StdioServerTransport {
     this.onmessage = (message) => {
       const id = toolCallId(message);
       if (id !== undefined) this.#pending.add(id);
+      this.tool = toolOfMessage(message) ?? this.tool;
       deliver?.(message);
     };
     await super.start();
@@ -196,9 +217,9 @@ class ClosingTransport extends StdioServerTransport {
  */
 async function serve(root: string, io: Io): Promise<number> {
   let newest: McpServer | undefined;
-  const sync = await startMcpSync(root, io);
-  const ctx = mcpContext(root, io, () => newest?.server.getClientVersion()?.name, sync);
   const transport = new ClosingTransport(FINISH_CALLS_MS);
+  const sync = await startMcpSync(root, io, { tool: () => transport.tool });
+  const ctx = mcpContext(root, io, () => newest?.server.getClientVersion()?.name, sync);
   const previous = globalThis.console;
   globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr });
   try {

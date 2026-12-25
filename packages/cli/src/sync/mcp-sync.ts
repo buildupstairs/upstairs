@@ -1,11 +1,11 @@
-import { parseSyncFile, SYNC_FILE } from "@upstairs/core";
+import { parseSyncFile, SYNC_FILE, type SyncTool } from "@upstairs/core";
 import type { Change, CompanyStore, LoadResult } from "@upstairs/core/mcp";
 import { failureLine, regenerateAfterSync } from "../commands/sync.ts";
 import { copy } from "../copy.ts";
 import type { Io } from "../io.ts";
 import { oneLine } from "../text.ts";
 import { credentialsLine, signedInHere } from "./after-write.ts";
-import { syncProject, type SyncOutcome } from "./engine.ts";
+import { namingTool, syncProject, type SyncOutcome } from "./engine.ts";
 import { stateText } from "./state-files.ts";
 
 // `upstairs mcp`'s sync (call 358): when this device is signed in, the server syncs at its start
@@ -14,7 +14,8 @@ import { stateText } from "./state-files.ts";
 // decided on the Desk at their next call. Every line goes to stderr,
 // which the tool keeps in its server log: stdout carries only the protocol. A failed sync is one
 // line and never fails a tool call; the next write or the next start tries again. Signed out,
-// nothing here runs, so the server makes no network call (spec 7.2, decision 145).
+// nothing here runs, so the server makes no network call (spec 7.2, decision 145). Each of its
+// requests names the AI tool it serves, as one word of core's fixed list (row 12).
 
 /** After a write, the sync waits this long for more writes, so a burst is one sync. */
 export const SYNC_DELAY_MS = 1_000;
@@ -25,6 +26,9 @@ export const READ_WAIT_MS = 3_000;
 export const READ_SHARE_MS = 2_000;
 /** After the server said too many, reads answer from the files for this long. */
 export const READ_PAUSE_MS = 30_000;
+
+/** The AI tool the server serves, once its client has named itself. */
+type ToolOf = () => SyncTool | undefined;
 
 /** A moment on two clocks: the steady one stops while a laptop sleeps, the wall clock can jump. */
 type Moment = { steady: number; wall: number };
@@ -72,6 +76,19 @@ export async function syncOnce(
   failed: (reason: string) => string,
 ): Promise<boolean> {
   return (await syncQuietly(root, io, failed)) === "done";
+}
+
+/**
+ * syncOnce for a caller that reads upstairs/ next: true once upstairs/ holds the Desk's state,
+ * also when the files generated from it could not be updated, which is a line of its own.
+ */
+export async function syncFiles(
+  root: string,
+  io: Io,
+  failed: (reason: string) => string,
+): Promise<boolean> {
+  const end = await syncQuietly(root, io, failed);
+  return end === "done" || end === "stale_files";
 }
 
 /**
@@ -130,6 +147,9 @@ class Scheduler implements McpSync {
   readonly #root: string;
   readonly #io: Io;
   readonly #delayMs: number;
+  readonly #tool: ToolOf;
+  /** A sync of this session named the tool. */
+  #told = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #dirty = false;
@@ -140,10 +160,11 @@ class Scheduler implements McpSync {
   /** The generated files missed a change; each sync tries again until they have it. */
   #filesOld = false;
 
-  constructor(root: string, io: Io, delayMs: number) {
+  constructor(root: string, io: Io, delayMs: number, tool: ToolOf) {
     this.#root = root;
     this.#io = io;
     this.#delayMs = delayMs;
+    this.#tool = tool;
   }
 
   written(): void {
@@ -164,6 +185,14 @@ class Scheduler implements McpSync {
   }
 
   async fresh(): Promise<{ last_synced: string | null } | undefined> {
+    const answer = await this.#freshness();
+    // The start's sync runs before the client names itself, and a read right after it shares
+    // it: one more sync, which no read waits for, names the tool.
+    if (!this.#told && this.#tooMany === undefined && this.#tool() !== undefined) this.written();
+    return answer;
+  }
+
+  async #freshness(): Promise<{ last_synced: string | null } | undefined> {
     const asked = moment();
     const old = async (): Promise<{ last_synced: string | null }> => ({
       last_synced: await lastSynced(this.#root),
@@ -206,7 +235,10 @@ class Scheduler implements McpSync {
 
   async #once(): Promise<void> {
     const began = this.#began;
-    const end = await syncQuietly(this.#root, this.#io, copy.sync.mcpFailed, this.#filesOld);
+    const tool = this.#tool();
+    if (tool !== undefined) this.#told = true;
+    const io = namingTool(this.#io, tool);
+    const end = await syncQuietly(this.#root, io, copy.sync.mcpFailed, this.#filesOld);
     const ok = end === "done" || end === "stale_files";
     if (ok) this.#filesOld = end === "stale_files";
     this.#tooMany = end === "too_many" ? moment() : undefined;
@@ -222,10 +254,11 @@ class Scheduler implements McpSync {
 export async function startMcpSync(
   root: string,
   io: Io,
-  opts: { atStart?: boolean; delayMs?: number } = {},
+  opts: { atStart?: boolean; delayMs?: number; tool?: ToolOf } = {},
 ): Promise<McpSync | undefined> {
   if (!(await signedInHere(io, copy.sync.mcpFailed))) return undefined;
-  const scheduler = new Scheduler(root, io, opts.delayMs ?? SYNC_DELAY_MS);
+  const tool = opts.tool ?? (() => undefined);
+  const scheduler = new Scheduler(root, io, opts.delayMs ?? SYNC_DELAY_MS, tool);
   if (opts.atStart ?? true) scheduler.start();
   return scheduler;
 }

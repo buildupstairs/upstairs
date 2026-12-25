@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type { Agent } from "../../agent.ts";
-import type { Decision } from "../../decisions.ts";
+import { BOUNDS, charCount } from "../../bounds.ts";
+import { isConfirmed, type Decision } from "../../decisions.ts";
 import { isSlug } from "../../document.ts";
 import { FOLDER } from "../../folder.ts";
 import { isRealDate } from "../../log.ts";
 import type { Plan } from "../../plan.ts";
+import { decisionStatus, type DecisionStatus } from "../../reported.ts";
 import type { Issue } from "../../result.ts";
-import { ToolFailure } from "../frame.ts";
+import { ToolFailure, type ToolName } from "../frame.ts";
 import { fill } from "../messages.ts";
 import { brokenFile } from "../store.ts";
 import { lineText } from "../text.ts";
@@ -114,6 +116,16 @@ export function factLine(fact: {
   return `- ${fact.text} (${fact.origin}, ${fact.date}, ${source})`;
 }
 
+/**
+ * Characters nobody sees: format characters such as a zero-width space or a bidi mark, and the
+ * fillers Unicode lets a reader leave out. A name that holds one can look like another name.
+ */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** One line without control characters (`lineText`) and without characters nobody sees. */
+const visible = (text: string): string => lineText(text.replace(UNSEEN, ""));
+/** Who wrote it, when the client's name holds nothing a reader sees. */
+const UNNAMED = "client";
+
 /** The longest source a tool writes, in characters (code points). */
 export const SOURCE_MAX = 120;
 
@@ -129,23 +141,27 @@ export function writtenSource(
   connection: string,
   over: { agent?: string; extra?: string } = {},
 ): string {
-  const own = lineText(connection);
-  if (own === "") throw new Error("the connection gave no source");
+  if (lineText(connection) === "") throw new Error("the connection gave no source");
+  // A name of nothing but characters nobody sees still names a client.
+  const own = visible(connection) || UNNAMED;
   // "upstairs …" is how the Desk and the CLI sign what the founder did himself (isConfirmed), so
   // no client gets there by its name.
   const connected = /^upstairs\b/iu.test(own) ? `client ${own}` : own;
   const named = over.agent === undefined ? connected : `${over.agent} via ${connected}`;
-  const full = lineText(over.extra === undefined ? named : `${named}, ${over.extra}`);
+  const extra = over.extra === undefined ? "" : visible(over.extra);
+  const full = lineText(extra === "" ? named : `${named}, ${extra}`);
   return Array.from(full).slice(0, SOURCE_MAX).join("").trimEnd();
 }
 
 /**
- * A decision as the read tools give it. The origin is the one its log entry
- * holds; `confirmed: "founder"` is there exactly when the entry has it, so an
- * assistant can tell a decision the founder confirmed from a suggestion
- * (principle 7).
+ * A decision as the read tools give it. `status` says whether it applies: a
+ * confirmed one always beats a reported one (decision 791). The origin is the
+ * one its log entry holds; `confirmed: "founder"` is there exactly when the
+ * entry has it (principle 7).
  */
-export type DecisionItem = Pick<Decision, "id" | "date" | "origin" | "confirmed" | "text">;
+export type DecisionItem = Pick<Decision, "id" | "date" | "origin" | "confirmed" | "text"> & {
+  status: DecisionStatus;
+};
 
 /** The fields of a decision the read tools give, `confirmed` only when the log has it. */
 export function decisionItem(d: Decision): DecisionItem {
@@ -153,23 +169,25 @@ export function decisionItem(d: Decision): DecisionItem {
     id: d.id,
     date: d.date,
     origin: d.origin,
+    status: decisionStatus(d),
     ...(d.confirmed === undefined ? {} : { confirmed: d.confirmed }),
     text: d.text,
   };
 }
 
 /**
- * Newer first: the later date, and on one date the later entry of the log.
- * When two decisions disagree, the newer one applies (how_to_work).
+ * The decisions in the order they apply: the confirmed ones, then the reported
+ * ones, each group with the latest in the log first (decision 791). "Newer"
+ * means later in the log, not a later date (decision 370).
  */
-function newerFirst(a: Decision, b: Decision): number {
-  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-  return Number(b.id.slice(1)) - Number(a.id.slice(1));
+export function inForceOrder(decisions: readonly Decision[]): Decision[] {
+  const latest = [...decisions].reverse();
+  return [...latest.filter(isConfirmed), ...latest.filter((d) => !isConfirmed(d))];
 }
 
-/** The `count` newest decisions, newest first. */
-export function newestDecisions(decisions: readonly Decision[], count: number): DecisionItem[] {
-  return [...decisions].sort(newerFirst).slice(0, count).map(decisionItem);
+/** The first `count` decisions in the order they apply, as the read tools give them. */
+export function decisionItems(decisions: readonly Decision[], count: number): DecisionItem[] {
+  return inForceOrder(decisions).slice(0, count).map(decisionItem);
 }
 
 /**
@@ -183,6 +201,28 @@ export function checkPlanItem(plan: Plan, id: string): void {
       ? MESSAGES.NO_PLAN_ITEMS_FIX
       : fill(MESSAGES.PLAN_ITEM_NOT_FOUND_FIX, { items: plan.items.map((i) => i.id).join(", ") });
   throw new ToolFailure("invalid_input", fill(MESSAGES.PLAN_ITEM_NOT_FOUND_MESSAGE, { id }), fix);
+}
+
+/** The characters a run that reports a finished item keeps free: "Keep open" adds a block to it. */
+const ANSWER_ROOM = 200;
+
+/**
+ * Refuses a field that would leave a run no room for the founder's answer to its report, in the
+ * words and with the fix a field that is too long gets from its schema. `text` is the run's
+ * whole text with the field's `value` in it.
+ */
+export function checkAnswerRoom(tool: ToolName, field: string, value: string, text: string): void {
+  const over = charCount(text) - (BOUNDS.body - ANSWER_ROOM);
+  if (over <= 0) return;
+  const most = Math.max(0, charCount(value) - over);
+  throw new ToolFailure(
+    "invalid_input",
+    fill(MESSAGES.INPUT_PROBLEM_MESSAGE, {
+      path: field,
+      "zod message": `Too big: expected string to have <=${most} characters`,
+    }),
+    fill(MESSAGES.INPUT_FIX, { path: field, tool }),
+  );
 }
 
 /** A name as `findAgent` compares it: one line, lower case, composed (NFC). */

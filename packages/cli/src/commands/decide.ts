@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { appendDecision, parseDecisions, renderDecisions } from "@upstairs/core";
+import { appendDecision, parseDecisions, renderDecisions, type SettleAction } from "@upstairs/core";
 import { copy } from "../copy.ts";
 import {
   deskRoot,
@@ -16,6 +16,7 @@ import {
 } from "../folder-write.ts";
 import type { Io } from "../io.ts";
 import { kindOf } from "../skills.ts";
+import { settle } from "./settle.ts";
 
 // `npx upstairs decide --rule <file> '<text>'` (the founder's option (a), 2026-12-19, against
 // decisions 429 and 151/153). The founder records a rule from one of the project's files as a
@@ -30,17 +31,26 @@ import { kindOf } from "../skills.ts";
 // a hostile one, which can also write decisions.md (as decision 429 says of desk choose). The write
 // goes through the folder's lock and journal like desk choose's, so `npx upstairs desk undo` takes
 // it back until it syncs.
+//
+// `npx upstairs decide D4 --confirm` and `--discard` answer a decision a tool reported (settle.ts),
+// with the same terminal rule.
 
 /** True when `rel`, a path relative to the project root, leaves it or is the root itself. */
 function outside(rel: string): boolean {
   return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-type Parsed = { file: string; text: string } | "help";
+type Parsed = { file: string; text: string } | { id: string; action: SettleAction } | "help";
+
+const DECISION_ID = /^[Dd][1-9][0-9]{0,9}$/;
 
 function parseArgs(args: string[]): Parsed | undefined {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return "help";
   const [flag, file, text, ...rest] = args;
+  if (flag !== undefined && DECISION_ID.test(flag)) {
+    if ((file !== "--confirm" && file !== "--discard") || text !== undefined) return undefined;
+    return { id: flag.toUpperCase(), action: file === "--confirm" ? "confirm" : "discard" };
+  }
   if (flag !== "--rule" || file === undefined || text === undefined || rest.length > 0) {
     return undefined;
   }
@@ -96,6 +106,10 @@ export async function decide(args: string[], io: Io): Promise<number> {
   if (!io.terminal) {
     io.err(d.noTerminal);
     return 1;
+  }
+  if ("id" in parsed) {
+    const project = await deskRoot(io);
+    return typeof project === "number" ? project : settle(project, io, parsed.id, parsed.action);
   }
   const text = parsed.text.trim();
   if (text === "" || /[\r\n]/.test(text)) {

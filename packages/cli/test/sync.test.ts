@@ -957,7 +957,43 @@ describe("a later sync", () => {
       expect((await sync(w)).io.stdout).toEqual([copy.sync.inStep]);
     });
 
-    it("(k) a record the round sent that the server no longer holds leaves the files with a note", async () => {
+    it("(k) a report the round sent and the founder discarded since leaves the files with a note", async () => {
+      const w = await world();
+      await sync(w);
+      await writeFile(
+        join(w.root, "upstairs/memory/ops.md"),
+        "---\ntitle: Operations\nupdated: 2026-11-11\n---\nInvoices go out on the first.\n",
+      );
+      const log = await file(w.root, "decisions.md");
+      await writeFile(
+        join(w.root, "upstairs/decisions.md"),
+        `${log.trimEnd()}\n\n## D3 · 2026-11-11 · founder\nsource: test\n\n${FILE_DECISION}\n`,
+      );
+      w.server.dropAnswerNext();
+      expect((await sync(w)).code).toBe(1);
+      const discarded = await w.server.fetch(`${ORIGIN}/api/sync/settle`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ op: "discard", decision: 3, text: FILE_DECISION }),
+      });
+      expect(discarded.status).toBe(200);
+
+      const next = await sync(w);
+      expect([next.code, next.io.stderr]).toEqual([0, []]);
+      expect(w.server.pushes()).toHaveLength(2);
+      expect(await file(w.root, "decisions.md")).not.toContain(FILE_DECISION);
+      expect(await file(w.root, "memory/ops.md")).toContain("Invoices go out on the first.");
+      const notes = parseConflicts(await file(w.root, "sync-conflicts.md"), "x");
+      expect(notes.ok && notes.value).toEqual([
+        expect.objectContaining({
+          record: "decisions.md D3",
+          won: "database",
+          lost: expect.stringContaining(FILE_DECISION) as unknown,
+        }),
+      ]);
+    });
+
+    it("(k2) a topic that is not there is sent again: it may never have arrived", async () => {
       const w = await world();
       await sync(w);
       await writeFile(
@@ -979,19 +1015,10 @@ describe("a later sync", () => {
       const next = await sync(w);
       expect(next.io.stderr).toEqual([]);
       expect(next.code).toBe(0);
-      expect(w.server.pushes()).toHaveLength(2);
       expect(w.server.state().decisions.filter((d) => d.text === FILE_DECISION)).toHaveLength(1);
-      expect(await stat(join(w.root, "upstairs/memory/ops.md")).catch(() => undefined)).toBe(
-        undefined,
-      );
-      const notes = parseConflicts(await file(w.root, "sync-conflicts.md"), "x");
-      expect(notes.ok && notes.value).toEqual([
-        expect.objectContaining({
-          record: "memory/ops.md",
-          won: "database",
-          lost: expect.stringContaining("Invoices go out on the first.") as unknown,
-        }),
-      ]);
+      expect(await file(w.root, "memory/ops.md")).toContain("Invoices go out on the first.");
+      expect(w.server.state().memory.map((m) => m.slug)).toContain("ops");
+      expect(await exists(join(w.root, "upstairs/sync-conflicts.md"))).toBe(false);
     });
 
     it("(l) a 500 after the commit keeps the pending round: nothing is sent twice", async () => {
@@ -1004,6 +1031,228 @@ describe("a later sync", () => {
       expect(next.io.stderr).toEqual([]);
       expect(next.code).toBe(0);
       await settledOnce(w);
+    });
+
+    // A round that renumbered one entry of every kind, sent again because one of its changes no
+    // longer stands on the server: what the server holds under the new numbers is not sent twice.
+    describe("sent again after it renumbered one entry of every kind", () => {
+      const VOICE = "voice: Plain, warm, short sentences";
+      const texts = {
+        decision: "Mine: we answer within a day.",
+        idea: "Mine: a podcast for studios.",
+        card: "Mine: read the draft.",
+        run: "Mine: wrote the article.",
+        plan_item: "Mine: ship the calculator",
+      };
+
+      async function everyKind(): Promise<World> {
+        const w = await world();
+        await sync(w);
+        w.server.desk((s) => {
+          const at = { date: "2026-11-10" };
+          s.decisions.push({ ...at, id: "D3", origin: "founder", source: "desk", text: "Theirs." });
+          s.parked.push({
+            ...at,
+            ...{ id: "I2", status: "open", plan_week: "2026-11-09", reason: "later" },
+            text: "Theirs.",
+          });
+          s.desk.unshift({
+            ...at,
+            ...{ code: "G08", kind: "review", status: "open", source: "desk", title: "Theirs" },
+            text: "Theirs.",
+          });
+          s.runs.push({
+            ...at,
+            ...{ id: "A1", status: "done", source: "desk", task: "Theirs", text: "Theirs." },
+          });
+          s.plan?.items.push({ id: "P3", text: "Theirs", done: false });
+        });
+        const change = async (name: string, edit: (text: string) => string): Promise<void> => {
+          const old = await file(w.root, name).catch(() => "# Runs\n");
+          await writeFile(join(w.root, "upstairs", name), edit(old));
+        };
+        const add = (entry: string) => (text: string) => `${text.trimEnd()}\n\n${entry}\n`;
+        await change(
+          "decisions.md",
+          add(
+            `## D3 · 2026-11-11 · rule\nsource: CLAUDE.md\nconfirmed: founder\n\n${texts.decision}`,
+          ),
+        );
+        await change(
+          "parked.md",
+          add(`## I2 · 2026-11-11 · open\nplan_week: 2026-11-09\nreason: later\n\n${texts.idea}`),
+        );
+        await change(
+          "desk.md",
+          add(
+            `## G08 · 2026-11-11 · review\nstatus: open\nplan_item: P3\nsource: codex\n\n**Mine**\n\n${texts.card}`,
+          ),
+        );
+        await change(
+          "runs.md",
+          add(
+            `## A1 · 2026-11-11 · done\nplan_item: P3\nsource: codex\ntask: Mine\n\n${texts.run}`,
+          ),
+        );
+        await change("plan.md", (t) =>
+          t
+            .replace(/( {4}text: Call five trial users\n {4}done: )true\n/, "$1false\n")
+            .replace(
+              /\n---\n(?!week)/,
+              `\n  - id: P3\n    text: "${texts.plan_item}"\n    tool: codex\n    done: false\n---\n`,
+            ),
+        );
+        await change("company.md", (t) => t.replace(VOICE, "voice: Kind"));
+        return w;
+      }
+
+      /** How often the state holds each of the texts, and the plan item the card and run name. */
+      function mine(s: SyncedState) {
+        const count = (list: { text: string }[], text: string): number =>
+          list.filter((e) => e.text.startsWith(text)).length;
+        const item = s.plan?.items.find((i) => i.text === texts.plan_item)?.id;
+        return {
+          counts: [
+            count(s.decisions, texts.decision),
+            count(s.parked, texts.idea),
+            count(s.desk, texts.card),
+            count(s.runs, texts.run),
+            count(s.plan?.items ?? [], texts.plan_item),
+          ],
+          linked: [
+            s.desk.find((c) => c.text.startsWith(texts.card))?.plan_item === item,
+            s.runs.find((r) => r.text.startsWith(texts.run))?.plan_item === item,
+          ],
+        };
+      }
+      const ONCE = { counts: [1, 1, 1, 1, 1], linked: [true, true] };
+
+      async function once(w: World): Promise<void> {
+        const end = await sync(w);
+        expect(end.code, end.io.stderr.join("\n")).toBe(0);
+        const server = w.server.state();
+        expect(mine(server)).toEqual(ONCE);
+        for (const [name, list] of [
+          ["decisions.md", server.decisions],
+          ["parked.md", server.parked],
+          ["runs.md", server.runs],
+        ] as const) {
+          const text = await file(w.root, name);
+          for (const e of list) expect(text.split(e.text).length, `${name} ${e.id}`).toBe(2);
+        }
+        expect(await file(w.root, "plan.md")).toMatch(/calculator"?\n {4}tool: codex\n/);
+        expect((await base(w.root)).state.decisions).toEqual(server.decisions);
+        expect(await exists(join(w.root, PENDING))).toBe(false);
+        const pushes = w.server.pushes().length;
+        const again = await sync(w);
+        expect(again.io.stdout).toEqual([copy.sync.inStep]);
+        expect(w.server.pushes()).toHaveLength(pushes);
+      }
+      const lose = async (w: World): Promise<void> => {
+        w.server.dropAnswerNext();
+        expect((await sync(w)).code).toBe(1);
+        expect(mine(w.server.state())).toEqual(ONCE);
+      };
+      const voice = (w: World, words: string): void =>
+        w.server.desk((s) => s.company && (s.company.voice = words));
+
+      it("the Desk changed the company's voice since", async () => {
+        const w = await everyKind();
+        await lose(w);
+        voice(w, "The Desk's own");
+        await once(w);
+        expect(w.server.state().company?.voice).toBe("The Desk's own");
+        const notes = parseConflicts(await file(w.root, "sync-conflicts.md"), "x");
+        const seen = (notes.ok ? notes.value : []).map((n) => n.record);
+        expect(seen).toHaveLength(new Set(seen).size);
+        expect(seen).toContain("decisions.md D3");
+      });
+
+      it("the Desk changed the item P2 back since", async () => {
+        const w = await everyKind();
+        await lose(w);
+        w.server.desk((s) => {
+          for (const i of s.plan?.items ?? []) if (i.id === "P2") i.done = true;
+        });
+        await once(w);
+      });
+
+      it("another computer deleted the run since: it comes back once, and nothing doubles", async () => {
+        const w = await everyKind();
+        await lose(w);
+        w.server.desk((s) => {
+          s.runs = s.runs.filter((r) => r.text !== texts.run);
+        });
+        await once(w);
+      });
+
+      it("two answers were lost in a row, each with a change on the Desk after it", async () => {
+        const w = await everyKind();
+        await lose(w);
+        voice(w, "First");
+        const log = await file(w.root, "memory/customers.md");
+        await writeFile(join(w.root, "upstairs/memory/customers.md"), `${log.trimEnd()}\nNew.\n`);
+        await lose(w);
+        w.server.desk((s) => {
+          s.memory = s.memory.map((m) => ({ ...m, title: "Clients" }));
+        });
+        voice(w, "Second");
+        await once(w);
+        const facts = w.server.state().memory.find((m) => m.slug === "customers")?.facts ?? "";
+        expect(facts.split("New.")).toHaveLength(2);
+      });
+
+      it("the files gained entries since, one under a number the round had given", async () => {
+        const w = await everyKind();
+        await lose(w);
+        voice(w, "The Desk's own");
+        const log = await file(w.root, "decisions.md");
+        await writeFile(
+          join(w.root, "upstairs/decisions.md"),
+          `${log.trimEnd()}\n\n## D4 · 2026-11-12 · founder\nsource: codex\n\nLater.\n`,
+        );
+        await once(w);
+        const decisions = w.server.state().decisions;
+        expect(decisions.filter((d) => d.text === "Later.").map((d) => d.id)).toEqual(["D5"]);
+      });
+
+      it("nothing of the round arrived: all of it is sent, once", async () => {
+        const w = await everyKind();
+        w.server.offline.push = true;
+        expect((await sync(w)).code).toBe(1);
+        w.server.offline.push = false;
+        voice(w, "The Desk's own");
+        w.server.desk((s) => {
+          const at = { date: "2026-11-12", source: "desk" };
+          s.decisions.push({ ...at, id: "D4", origin: "founder", text: "Theirs too." });
+        });
+        await once(w);
+      });
+
+      it("a report of the round got its yes since: it leaves the files with a note, and asks no more", async () => {
+        const w = await everyKind();
+        const log = await file(w.root, "decisions.md");
+        await writeFile(
+          join(w.root, "upstairs/decisions.md"),
+          `${log.trimEnd()}\n\n## D4 · 2027-01-05 · founder\nsource: codex\n\nA report.\n`,
+        );
+        await lose(w);
+        const sent = w.server.state().decisions.find((d) => d.text === "A report.");
+        const yes = await w.server.fetch(`${ORIGIN}/api/sync/settle`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${TOKEN}` },
+          body: JSON.stringify({
+            op: "confirm",
+            decision: Number(sent?.id.slice(1)),
+            text: "A report.",
+          }),
+        });
+        expect(yes.status).toBe(200);
+        voice(w, "The Desk's own");
+        await once(w);
+        const reports = w.server.state().decisions.filter((d) => d.text === "A report.");
+        expect(reports.map((d) => d.source)).toEqual([`upstairs desk ${sent?.id ?? ""}`]);
+      });
     });
 
     it("(m) a refusal before the commit drops the pending round", async () => {
@@ -1497,7 +1746,15 @@ describe("no network call outside the commands that need one", () => {
     }
     const of = (key: string): string[] => [...(importers.get(key) ?? [])].sort();
     // upstairs desk undo loads the client only for a choice on the Desk, signed in (decision 430).
-    expect(of("sync/client.ts")).toEqual(["commands/desk.ts", "sync/engine.ts"]);
+    // decide <id> --confirm asks the folder's own Desk, signed in, and so does its undo (row 6).
+    expect(of("sync/client.ts")).toEqual([
+      "commands/desk.ts",
+      "commands/settle.ts",
+      "commands/settle.ts",
+      "sync/engine.ts",
+    ]);
+    const settle = await readFile(join(SRC, "commands/settle.ts"), "utf8");
+    expect(settle).not.toMatch(/from\s+["']\.\.\/sync\/(mcp-sync|engine|client)\.ts["']/);
     // mcp.ts takes one constant from the engine, the lock wait; its sync runs in mcp-sync.ts.
     expect(of("sync/engine.ts")).toEqual([
       "commands/mcp.ts",
@@ -1506,14 +1763,22 @@ describe("no network call outside the commands that need one", () => {
     ]);
     // upstairs desk and parked sync after a write through after-write.ts (call 358), which loads
     // mcp-sync.ts only once the credentials file says this device is signed in.
-    expect(of("sync/mcp-sync.ts")).toEqual(["commands/mcp.ts", "sync/after-write.ts"]);
+    expect(of("sync/mcp-sync.ts")).toEqual([
+      "commands/mcp.ts",
+      "commands/settle.ts",
+      "commands/settle.ts",
+      "sync/after-write.ts",
+    ]);
     // desk undo runs the same sync after the Desk answers not_undoable (ruling R11), and
     // skills import after it changed an agent or decisions.md (plan P9).
+    // settle.ts takes one function from it, the line for a credentials file it cannot use.
     expect(of("sync/after-write.ts")).toEqual([
       "commands/desk.ts",
+      "commands/settle.ts",
       "commands/skills.ts",
       "folder-write.ts",
       "sync/mcp-sync.ts",
+      "sync/own-desk.ts",
     ]);
     const afterWrite = await readFile(join(SRC, "sync/after-write.ts"), "utf8");
     expect(afterWrite).not.toMatch(/from\s+["']\.\/(mcp-sync|engine|client)\.ts["']/);

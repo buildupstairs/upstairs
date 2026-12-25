@@ -49,12 +49,13 @@ export type LogTexts = Readonly<Record<LogName, string | undefined>>;
 /** How long a command waits for the lock: longer than a sync of `upstairs mcp` holds it (call 377). */
 const LOCK_WAIT_MS = 12_000;
 
-/** The undo journal (call 363): the last change of `upstairs desk` or `upstairs parked`. */
+/** The undo journal (call 363): the last change of `upstairs desk`, `parked`, `decide` or `done`. */
 export const UNDO_FILE = "undo.json";
 
 /**
  * One record a change touched, as it was and as the change left it. A card or an idea changes
  * status; a choice adds a decision, a planned idea adds a plan item to the week `week_start`.
+ * An older upstairs does not know the later kinds and reads such a journal as none.
  */
 const JournalChange = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("card"), before: DeskSchema, after: DeskSchema }).strict(),
@@ -63,6 +64,27 @@ const JournalChange = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("plan_item"), week_start: WeekStartSchema, added: PlanItemSchema })
     .strict(),
+  // `upstairs done`: the item as it was and as done.
+  z
+    .object({
+      kind: z.literal("item_done"),
+      week_start: WeekStartSchema,
+      before: PlanItemSchema,
+      after: PlanItemSchema,
+    })
+    .strict(),
+  // `upstairs decide <id> --confirm | --discard` in a folder that never synced: the reported
+  // entry, its place in the log and, for a yes, the entry that stands now.
+  z
+    .object({
+      kind: z.literal("settled"),
+      at: z.number().int().min(0),
+      before: DecisionSchema,
+      after: DecisionSchema.optional(),
+    })
+    .strict(),
+  // The same through the Desk: the event its undo names.
+  z.object({ kind: z.literal("settled_desk"), event: z.uuid(), decision: DecisionSchema }).strict(),
 ]);
 export type JournalChange = z.output<typeof JournalChange>;
 
@@ -220,8 +242,8 @@ function journalProblem(error: unknown): string {
 }
 
 /**
- * Brings the generated files up to date after a decision of the founder's, signed in or not, so
- * a tool that reads AGENTS.md alone sees it. Only where upstairs has its section already; the
+ * Brings the generated files up to date after the founder changed a decision or the plan, signed
+ * in or not, so a tool that reads AGENTS.md alone sees it. Only where upstairs has its section already; the
  * change itself stands whatever happens here, so a failure is one line.
  */
 async function updateAgents(root: string, io: Io): Promise<void> {
@@ -297,7 +319,9 @@ export async function editLogs(
     printIssues(io, done.issues);
     return 1;
   }
-  if (done.writes.some(([name]) => name === "decisions.md")) await updateAgents(root, io);
+  if (done.writes.some(([name]) => name === "decisions.md" || name === "plan.md")) {
+    await updateAgents(root, io);
+  }
   if (unkept !== undefined) {
     // The change landed, so its lines stand; only the undo is not there.
     for (const line of done.out) if (line !== copy.desk.undoHint) io.out(line);

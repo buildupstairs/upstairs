@@ -22,7 +22,7 @@ const CONTEXT_OK = "Upstairs is connected. Follow how_to_work.";
 const OLD_PLAN =
   "This plan is for the week of 2026-11-09. Tell the founder before you start new work.";
 const NOTHING = "The company memory has nothing on this. Ask the founder instead of guessing.";
-const found = (n: number): string => `Found ${n} items. Stay consistent with them.`;
+const found = (n: number): string => `Found ${n} items. Stay consistent with the confirmed ones.`;
 const NO_CARD_FIX = "Check the card code with the founder. Do not guess another code.";
 const NO_AGENTS_FIX =
   "The team has no agents yet. Work as the founder's assistant without an agent.";
@@ -35,12 +35,14 @@ const D1 = {
   id: "D1",
   date: "2026-11-02",
   origin: "founder",
+  status: "reported",
   text: "Wir starten mit Gründern in Deutschland und halten den Preis bei 24 € im Monat.",
 };
 const D2 = {
   id: "D2",
   date: "2026-11-05",
   origin: "ai",
+  status: "confirmed",
   confirmed: "founder",
   text: "Der Blog kommt vor dem Newsletter, weil Suchanfragen schneller Antworten bringen.",
 };
@@ -213,15 +215,15 @@ describe("get_company_context", () => {
     });
   });
 
-  it("gives the 10 newest decisions, newest first", async () => {
+  it("gives the 10 latest decisions of the log, the latest first", async () => {
     const decisions = Array.from({ length: 12 }, (_, i) =>
       decision(i + 1, `2026-11-${String(i + 1).padStart(2, "0")}`),
     );
-    // A later entry with an earlier date stays in date order.
+    // "Newer" means later in the log, whatever the date says (decision 370).
     decisions.push(decision(13, "2026-11-01"));
     const body = await ok(getCompanyContext, {}, memory({ decisions }));
     const ids = (body.decisions as { id: string }[]).map((d) => d.id);
-    expect(ids).toEqual(["D12", "D11", "D10", "D9", "D8", "D7", "D6", "D5", "D4", "D3"]);
+    expect(ids).toEqual(["D13", "D12", "D11", "D10", "D9", "D8", "D7", "D6", "D5", "D4"]);
   });
 
   it("puts the later of two decisions of one day first", async () => {

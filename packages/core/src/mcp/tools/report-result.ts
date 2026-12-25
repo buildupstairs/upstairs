@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { reportedItemText } from "../../reported.ts";
 import type { Run } from "../../runs.ts";
 import { defineTool, ToolFailure, type ToolContext } from "../frame.ts";
 import { fill } from "../messages.ts";
-import { blockText } from "../text.ts";
+import { blockText, runText } from "../text.ts";
 import { MESSAGES } from "../texts.ts";
-import { cardCode, line, runId, text, writtenSource } from "./shared.ts";
+import { cardCode, checkAnswerRoom, line, runId, text, writtenSource } from "./shared.ts";
 
 type Status = "ready" | "blocked";
 
@@ -97,19 +98,26 @@ export const reportResult = defineTool({
     // The input check let through only a call with exactly one of the two.
     const wanted = sent.run;
     if (wanted === undefined) throw new Error("report_result got neither a card nor a run");
-    if (!state.runs.some((r) => r.id === wanted)) {
+    const run = state.runs.find((r) => r.id === wanted);
+    if (run === undefined) {
       throw new ToolFailure(
         "not_found",
         fill(MESSAGES.RUN_NOT_FOUND_MESSAGE, { id: wanted }),
         MESSAGES.RUN_NOT_FOUND_FIX,
       );
     }
+    const content = runText(sent.content);
+    const block = resultBlock({ ...sent, content }, ctx, false);
+    // A blocked result withdraws the run's report, so no answer follows it.
+    if (sent.status === "ready" && reportedItemText(run) !== undefined) {
+      checkAnswerRoom("report_result", "content", content, `${run.text}\n\n${block}`);
+    }
     const id = await ctx.store.apply({
       kind: "run_block",
       id: wanted,
       status: RUN_STATUS[sent.status],
       ...(sent.output === undefined ? {} : { output: sent.output }),
-      block: resultBlock(sent, ctx, false),
+      block,
     });
     return { run: id, message: fill(MESSAGES.REPORT_RESULT_RUN, { id }) };
   },

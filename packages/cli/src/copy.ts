@@ -87,7 +87,9 @@ export const copy = {
     "  sync                         Sync upstairs/ with your Desk.",
     "  desk                         List your open cards, close one or undo your last change.",
     "  parked                       List your parked ideas, then keep, drop or plan one.",
+    "  decide <id> --confirm        Confirm a decision a tool reported, or --discard it.",
     "  decide --rule <file> <text>  Record a rule from one of your files as your decision.",
+    "  done <item>                  Mark an item of this week's plan as done.",
     "  skills check <folder>        Check a skill folder before you import it.",
     "  skills import <folder>       Check a skill folder and import it into this project.",
     "",
@@ -206,7 +208,7 @@ export const copy = {
   // `npx upstairs decide --rule <file> '<text>'` (the founder's option (a), 2026-12-19, against
   // decisions 429 and 151/153): the founder records a rule from one of the files as a decision.
   decide: {
-    usage: "Usage: npx upstairs decide --rule <file> '<text>'",
+    usage: "Usage: npx upstairs decide [<id> --confirm | <id> --discard | --rule <file> '<text>']",
     recorded: (id: string, file: string): string =>
       `Recorded ${id} as your decision, with ${file} as its source.`,
     noTerminal:
@@ -220,6 +222,67 @@ export const copy = {
       `${id} already records this rule from ${file}, so upstairs recorded nothing.`,
     synced: (id: string): string =>
       `${id} goes to your Desk with this sync, and desk undo no longer takes it back. To change it, record a new decision with npx upstairs decide.`,
+    // `decide <id> --confirm | --discard` (row 6, decision 793). Not yet reviewed by Brand.
+    reportedBy: (id: string, source: string, date: string): string =>
+      `${id}, reported by ${source} on ${date}:`,
+    askConfirm: (id: string): string => `Confirm ${id}? [y/N] `,
+    askDiscard: (id: string): string => `Discard ${id}? [y/N] `,
+    // A fresh git clone looks like a folder without a Desk, but the company may have one.
+    syncFirst:
+      "This device is signed in, but it never synced this folder, so your Desk may hold this decision too. Run npx upstairs sync first, then run the command again. If this folder is another company's than the one you are signed in to, run npx upstairs login --another with its own account before the sync.",
+    changedMeanwhile: (id: string): string =>
+      `${id} changed while upstairs asked you, so upstairs changed nothing. Run the command again to read it.`,
+    notFound: (id: string): string =>
+      `There is no decision ${id} in upstairs/decisions.md. Run npx upstairs status to see what waits for your yes.`,
+    confirmedAlready: (id: string, now?: string): string =>
+      now === undefined
+        ? `${id} is confirmed already, so upstairs changed nothing.`
+        : `${id} is confirmed already, as ${now}, so upstairs changed nothing.`,
+    confirmed: (id: string): string => `Confirmed ${id}.`,
+    confirmedAs: (id: string, now: string): string =>
+      `Confirmed ${id}. It is ${now} now, your newest decision.`,
+    discarded: (id: string): string => `Discarded ${id}.`,
+    undoInTime: "To take it back, run npx upstairs desk undo within 10 minutes.",
+    waitsAgain: (id: string): string => `${id} waits for your yes again.`,
+    stillWaits: (id: string): string =>
+      `upstairs changed nothing, and ${id} still waits for your yes.`,
+    renumbered: (id: string, now: string, flag: string): string =>
+      `${id} is ${now} since this sync, so upstairs changed nothing. Run npx upstairs decide ${now} ${flag}.`,
+    gone: (id: string): string =>
+      `${id} no longer waits on your Desk, so upstairs changed nothing. Run npx upstairs sync, then npx upstairs status to see what waits.`,
+    changed: (id: string): string =>
+      `${id} has other words on your Desk, so upstairs changed nothing. Run npx upstairs sync, read it, then run the command again.`,
+    failed: (id: string, host: string): string =>
+      `upstairs could not settle ${id} on ${host}, so your files are unchanged. Run the command again.`,
+    noAnswer: (id: string, host: string): string =>
+      `${host} did not answer, so upstairs cannot tell whether it has your answer on ${id}. Run npx upstairs sync, then npx upstairs status to see whether ${id} still waits.`,
+    syncFailed: (reason: string): string =>
+      `Your Desk has your answer, but upstairs could not update your files yet: ${reason}`,
+    undoTooLate: (id: string): string =>
+      `You answered ${id} more than 10 minutes ago, so your answer stands. If you changed your mind, ask your coding agent to record a new decision, then confirm that one.`,
+    noAnswerThere: (id: string): string =>
+      `Your Desk has no answer on ${id} from this device, so there is nothing to take back. Run npx upstairs sync, then npx upstairs status to see what waits.`,
+    stands: (id: string): string =>
+      `Your Desk could not take back your answer on ${id}, so it stands. If you changed your mind, ask your coding agent to record a new decision, then confirm that one.`,
+  },
+  // `npx upstairs done <item>` (row 7, decision 795). Not yet reviewed by Brand.
+  done: {
+    usage: "Usage: npx upstairs done <item>, such as npx upstairs done P1",
+    noTerminal:
+      "upstairs done records that you count an item as done, so it runs only in your terminal. Run it there yourself; an assistant never runs it.",
+    noPlan:
+      "There is no upstairs/plan.md, so upstairs changed nothing. Start a new week with your coding agent.",
+    notFound: (id: string): string =>
+      `There is no item ${id} in upstairs/plan.md. Run npx upstairs status to see this week's plan.`,
+    already: (id: string): string => `${id} is done already.`,
+    item: (id: string, text: string): string => `${id}: ${text}`,
+    reportedBy: (run: string, source: string, date: string, task: string): string =>
+      `${run}, reported by ${source} on ${date}: ${task}`,
+    notReported: "No tool reported it as done.",
+    more: "  … The whole text is in upstairs/runs.md.",
+    ask: (id: string): string => `Is ${id} done? [y/N] `,
+    staysOpen: (id: string): string => `upstairs changed nothing, and ${id} stays open.`,
+    marked: (id: string): string => `${id} is done.`,
   },
   desk: {
     usage:
@@ -268,11 +331,14 @@ export const copy = {
       `Dropped ${code} as ${reason.replace(/-/g, " ")}.`,
     chose: (id: string, line: string): string => `Recorded ${id}: ${line}`,
     undoHint: "Run npx upstairs desk undo to take it back.",
+    // The undo of a yes, a no or a done takes back the founder's own word (rows 6 and 7).
+    undoNoTerminal:
+      "upstairs desk undo takes back your own answer here, so it runs only in your terminal. Run it there yourself; an assistant never runs it.",
     // The change landed, but its undo journal could not be saved (B4 fix round 1).
     notKept: (reason: string): string =>
       `Your change is saved in upstairs/, but npx upstairs desk undo cannot take it back: ${reason}`,
     nothingToUndo:
-      "There is no change to take back. npx upstairs desk undo takes back the last change of upstairs desk or upstairs parked, once.",
+      "There is no change to take back. npx upstairs desk undo takes back the last change of upstairs desk, parked, decide or done, once.",
     changedSince: (ref: string): string =>
       `${ref} changed since your last change, so upstairs took nothing back.`,
     // After `choose` on a signed-in device, whose sync sends the choice to the Desk at once.
@@ -764,6 +830,19 @@ export const copy = {
     parked: (open: number): string =>
       `Parked: ${open} open ${open === 1 ? "idea" : "ideas"} for your Friday review`,
     noParked: "Parked: no open ideas",
+    // What a tool reported and the founder has not answered (rows 6 and 7, decision 795). Not
+    // yet reviewed by Brand.
+    waitsHeading: "Waiting for your yes",
+    waitsDecision: (id: string, date: string, source: string, text: string): string =>
+      `  ${id} · ${date} · ${source} · ${text}`,
+    waitsMore: (count: number): string =>
+      `  ${count} more ${count === 1 ? "is" : "are"} in upstairs/decisions.md.`,
+    waitsCut:
+      "  A text that ends in … is cut here. The command shows all of it before it asks you.",
+    waitsHow: (id: string): string =>
+      `  Confirm one with npx upstairs decide ${id} --confirm, or take it off with npx upstairs decide ${id} --discard.`,
+    waitsItem: (id: string, text: string): string => `  ${id} is reported as done: ${text}`,
+    waitsItemHow: (id: string): string => `  If it is, run npx upstairs done ${id}.`,
     // After a sync (Task A5, call 354): the time of the last one and its conflict notes.
     lastSync: (date: string, time: string): string => `Last sync with your Desk: ${date} ${time}`,
     syncNotes: (count: number): string =>
@@ -969,7 +1048,7 @@ export const copy = {
   generated: {
     heading: "## Upstairs",
     setup:
-      "This project uses Upstairs. The `upstairs-interview` skill writes the company files in `upstairs/`. With the founder, run the `upstairs-interview` skill (`.agents/skills/upstairs-interview/SKILL.md`) first, then the `upstairs-team-builder` skill (`.agents/skills/upstairs-team-builder/SKILL.md`). Never send anything in the founder's name. Never write a decision in `upstairs/decisions.md`, and never run `upstairs decide`; only the founder records decisions. Never run `upstairs skills import` with `--accept`; only the founder accepts a skill's cautions. Never edit this section by hand: `npx upstairs team apply` rewrites it from `upstairs/`.",
+      "This project uses Upstairs. The `upstairs-interview` skill writes the company files in `upstairs/`. With the founder, run the `upstairs-interview` skill (`.agents/skills/upstairs-interview/SKILL.md`) first, then the `upstairs-team-builder` skill (`.agents/skills/upstairs-team-builder/SKILL.md`). Never send anything in the founder's name. Never write a decision in `upstairs/decisions.md`, and never run `upstairs decide` or `upstairs done`; only the founder records decisions and marks items as done. Never run `upstairs skills import` with `--accept`; only the founder accepts a skill's cautions. Never edit this section by hand: `npx upstairs team apply` rewrites it from `upstairs/`.",
     intro:
       "This project uses Upstairs. Read `upstairs/company.md` and `upstairs/plan.md` before you start a task.",
     company: (name: string, offer: string): string =>
@@ -980,10 +1059,9 @@ export const copy = {
     decision: (id: string, date: string, text: string): string => `- ${id} (${date}): ${text}`,
     olderDecisions: (count: number): string =>
       `${count === 1 ? "1 older confirmed decision is" : `${count} older confirmed decisions are`} in \`upstairs/decisions.md\`.`,
-    // Not which one wins: whether a click beats what a tool heard later is the founder's to say
-    // (row 6 of the plan to 2027-01-19); until then the newer one applies (decision 207).
+    // The founder's text (decision 793).
     unconfirmed:
-      "Other entries in `upstairs/decisions.md` are not confirmed by the founder on the Desk or in the terminal. When a newer one disagrees with a decision above, ask the founder which applies before you act on either.",
+      "Other entries in `upstairs/decisions.md` are reported by a tool and wait for the founder's yes. A decision above beats them, even when they are newer.",
     cutDecision: " (cut, in full in `upstairs/decisions.md`)",
     planHeading: (weekStart: string): string =>
       `This week's plan, the week of ${weekStart}, from \`upstairs/plan.md\`:`,
@@ -1042,7 +1120,9 @@ export const copy = {
       "When the Upstairs MCP server is connected, use its tools for these files: `park_idea` instead of editing `upstairs/parked.md`, `send_upstairs` instead of editing `upstairs/desk.md`, `capture` for a decision the founder made, and `log_run` when you finish a piece of work.",
       "Never send, post or publish anything in the founder's name. You prepare it, and the founder sends it.",
       "Never write a decision in `upstairs/decisions.md` that the founder did not say or confirm.",
-      "Never run `upstairs desk choose` or `upstairs decide`; the founder runs them.",
+      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.",
+      // The founder's text (decision 795).
+      "Don't mark an item in `upstairs/plan.md` as done yourself. Report it with log_run, or ask the founder to run `npx upstairs done P1`; never run it yourself.",
       "Never run `upstairs skills import` with `--accept`. When a skill's check finds cautions, show the founder the check's lines and let the founder decide; only the founder accepts them.",
       `Write the company's text with the \`writing-rules\` skill (\`${skills}/writing-rules/SKILL.md\`).`,
       "When you add an entry to a file in `upstairs/`, follow the format of the entries already in it. Then run `npx upstairs doctor` and fix what it lists.",

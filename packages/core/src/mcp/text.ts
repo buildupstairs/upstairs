@@ -109,6 +109,18 @@ export function blockText(text: string): string {
     .trimEnd();
 }
 
+/** The headings Upstairs writes in a run's text: what a run reports and how it was answered. */
+const OWN_HEADING = /^### (?=(?:Done|Kept open|Finishes|Blocked)\b)/gm;
+
+/**
+ * Text a tool writes into a run (`blockText`): a line that reads like one of Upstairs' own
+ * headings goes one level down, words kept, so a tool's text never reports, confirms or
+ * answers anything.
+ */
+export function runText(text: string): string {
+  return blockText(text).replace(OWN_HEADING, "#### ");
+}
+
 /**
  * Text a tool writes as one line, such as a title or a source: no control
  * characters, no `**`, every run of whitespace one space, trimmed.

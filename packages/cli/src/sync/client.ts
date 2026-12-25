@@ -2,10 +2,15 @@ import {
   SyncErrorSchema,
   SyncPullSchema,
   SyncPushAnswerSchema,
+  SyncSettleAnswerSchema,
   SyncUndoAnswerSchema,
   type RecordChange,
   type SyncedState,
   type SyncPull,
+  type SyncSettle,
+  type SyncSettleAnswer,
+  type SyncTool,
+  SYNC_TOOL_HEADER,
 } from "@upstairs/core";
 import type { Io } from "../io.ts";
 import { UpdateRequired, VERSION_HEADERS } from "../version.ts";
@@ -35,6 +40,22 @@ export type Reply<T> =
 
 type Raw =
   { ok: true; status: number; body: unknown; retryAfter: number | undefined } | { ok: false };
+
+/**
+ * `io` whose requests name the AI tool `upstairs mcp` serves, beside the version header (row 12).
+ * Without a tool, `io` itself.
+ */
+export function namingTool(io: Io, tool: SyncTool | undefined): Io {
+  if (tool === undefined) return io;
+  return {
+    ...io,
+    fetch: (input, init) =>
+      io.fetch(input, {
+        ...init,
+        headers: { ...(init?.headers as Record<string, string>), [SYNC_TOOL_HEADER]: tool },
+      }),
+  };
+}
 
 /** `retry-after` as whole seconds; a date or anything else is no number. */
 function retryAfterOf(value: string | null): number | undefined {
@@ -172,5 +193,23 @@ export async function undoChoice(
   return reply(raw, (body) => {
     const read = SyncUndoAnswerSchema.safeParse(body);
     return read.success ? read.data.decision : undefined;
+  });
+}
+
+/**
+ * POST /api/sync/settle (decision 795): the founder's yes or no to a reported decision, or its
+ * undo by the event the answer named. A refusal names its code (`decision_not_found`,
+ * `decision_changed`, `not_reported`, `not_undoable`, `undo_expired`).
+ */
+export async function settleDecision(
+  io: Io,
+  origin: string,
+  token: string,
+  body: SyncSettle,
+): Promise<Reply<SyncSettleAnswer>> {
+  const raw = await request(io, origin, token, { method: "POST", body }, "/api/sync/settle");
+  return reply(raw, (answer) => {
+    const read = SyncSettleAnswerSchema.safeParse(answer);
+    return read.success ? read.data : undefined;
   });
 }

@@ -170,12 +170,12 @@ describe("upstairs decide", () => {
     expect(await run(["init"], io(root))).toBe(0);
     // Before the interview, the short section; after the team, the full rules.
     expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain(
-      "never run `upstairs decide`; only the founder records decisions.",
+      "never run `upstairs decide` or `upstairs done`; only the founder records decisions and marks items as done.",
     );
     const team = await lumen();
     expect(await run(["team", "apply"], io(team))).toBe(0);
     expect(await readFile(join(team, "AGENTS.md"), "utf8")).toContain(
-      "Never run `upstairs desk choose` or `upstairs decide`; the founder runs them.",
+      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.",
     );
   });
 });

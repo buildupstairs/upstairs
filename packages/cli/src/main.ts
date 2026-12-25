@@ -2,6 +2,7 @@ import { FolderFormatTooNew } from "@upstairs/core";
 import { decide } from "./commands/decide.ts";
 import { desk } from "./commands/desk.ts";
 import { doctor } from "./commands/doctor.ts";
+import { done } from "./commands/done.ts";
 import { init } from "./commands/init.ts";
 import { login } from "./commands/login.ts";
 import { logout } from "./commands/logout.ts";
@@ -37,6 +38,7 @@ const commands: Record<string, Command> = {
   logout,
   desk,
   decide,
+  done,
   parked,
   skills,
 };

@@ -132,7 +132,7 @@ describe("agentsSection", () => {
     // Rules 4 and 5 hold before the interview too, in the active voice.
     expect(section).toContain("Never send anything in the founder's name.");
     expect(section).toContain(
-      "Never write a decision in `upstairs/decisions.md`, and never run `upstairs decide`; only the founder records decisions.",
+      "Never write a decision in `upstairs/decisions.md`, and never run `upstairs decide` or `upstairs done`; only the founder records decisions and marks items as done.",
     );
     expect(section).toContain(
       "The `upstairs-interview` skill writes the company files in `upstairs/`.",
@@ -210,7 +210,8 @@ describe("agentsSection", () => {
     const folder = await lumenFolder();
     const [juno] = folder.agents;
     if (!juno) throw new Error("no Juno in the fixture");
-    const RULE = "Never run `upstairs desk choose` or `upstairs decide`; the founder runs them.";
+    const RULE =
+      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.";
     for (const text of [agentsSection(folder), subagentFile(juno, folder)]) {
       expect(count(text, RULE)).toBe(1);
       const lines = text.split("\n");
@@ -219,6 +220,24 @@ describe("agentsSection", () => {
       const numbers = lines.filter((l) => /^\d+\. /.test(l)).map((l) => Number.parseInt(l, 10));
       expect(numbers).toEqual(numbers.map((_, i) => i + 1));
     }
+  });
+
+  it("tells agents to report a finished item, never to mark it (decision 795)", async () => {
+    const folder = await lumenFolder();
+    const [juno] = folder.agents;
+    if (!juno) throw new Error("no Juno in the fixture");
+    const RULE =
+      "Don't mark an item in `upstairs/plan.md` as done yourself. Report it with log_run, or ask the founder to run `npx upstairs done P1`; never run it yourself.";
+    for (const text of [agentsSection(folder), subagentFile(juno, folder)]) {
+      expect(count(text, RULE)).toBe(1);
+    }
+  });
+
+  it("says that a decision above beats what a tool reported (decision 793)", async () => {
+    const folder = await lumenFolder();
+    expect(agentsSection(folder)).toContain(
+      "Other entries in `upstairs/decisions.md` are reported by a tool and wait for the founder's yes. A decision above beats them, even when they are newer.",
+    );
   });
 
   it("tells agents never to accept a skill's cautions for the founder (P9, principle 4)", async () => {
@@ -231,11 +250,14 @@ describe("agentsSection", () => {
       expect(count(text, RULE)).toBe(1);
       const lines = text.split("\n");
       const at = lines.findIndex((l) => l.includes(RULE));
-      expect(lines[at - 1]).toContain("Never run `upstairs desk choose`");
+      expect(lines[at - 1]).toContain("Don't mark an item in `upstairs/plan.md` as done yourself.");
       const numbers = lines.filter((l) => /^\d+\. /.test(l)).map((l) => Number.parseInt(l, 10));
       expect(numbers).toEqual(numbers.map((_, i) => i + 1));
     }
     // Before the interview too.
+    expect(agentsSection({})).toContain(
+      "never run `upstairs decide` or `upstairs done`; only the founder records decisions and marks items as done.",
+    );
     expect(agentsSection({})).toContain(
       "Never run `upstairs skills import` with `--accept`; only the founder accepts a skill's cautions.",
     );

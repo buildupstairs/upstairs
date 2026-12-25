@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { saveCredential } from "../src/credentials.ts";
 import type { Io } from "../src/io.ts";
 
-export type TestIo = Io & { stdout: string[]; stderr: string[]; slept: number[] };
+export type TestIo = Io & {
+  stdout: string[];
+  stderr: string[];
+  slept: number[];
+  /** The questions the command asked. */
+  asked: string[];
+};
 
 export type MakeIoOptions = {
   env?: Record<string, string | undefined>;
@@ -14,6 +20,8 @@ export type MakeIoOptions = {
   nodeVersion?: string;
   /** stdin is a terminal; the default, as a founder runs a command. */
   terminal?: boolean;
+  /** What the founder types at a question; "y" by default. */
+  answer?: string | (() => Promise<string>);
 };
 
 const noFetch: typeof fetch = () => {
@@ -34,6 +42,8 @@ export function makeIo(cwd: string, opts: MakeIoOptions = {}): TestIo {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const slept: number[] = [];
+  const asked: string[] = [];
+  const { answer = "y" } = opts;
   return {
     cwd,
     env: isolated(opts.env),
@@ -43,6 +53,10 @@ export function makeIo(cwd: string, opts: MakeIoOptions = {}): TestIo {
     now: opts.now ?? (() => new Date("2026-11-09T09:00:00Z")),
     nodeVersion: opts.nodeVersion ?? "24.0.0",
     terminal: opts.terminal ?? true,
+    ask: async (question) => {
+      asked.push(question);
+      return typeof answer === "string" ? answer : answer();
+    },
     // A wait is recorded, never waited, so a test of a retry stays fast.
     sleep: async (ms) => {
       slept.push(ms);
@@ -50,6 +64,7 @@ export function makeIo(cwd: string, opts: MakeIoOptions = {}): TestIo {
     stdout,
     stderr,
     slept,
+    asked,
   };
 }
 

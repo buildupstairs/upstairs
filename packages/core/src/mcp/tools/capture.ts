@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { isBookkeeping, isConfirmed, type Decision } from "../../decisions.ts";
 import { isSlug } from "../../document.ts";
 import type { MemoryFile } from "../../memory.ts";
 import { defineTool, type ReadyState, type ToolContext } from "../frame.ts";
 import { fill } from "../messages.ts";
 import { blockText, lineText, normaliseText } from "../text.ts";
 import { MESSAGES } from "../texts.ts";
-import { factLine, line, newestDecisions, readFact, text, writtenSource } from "./shared.ts";
+import { factLine, line, readFact, text, writtenSource } from "./shared.ts";
 
 /** Where an assumption of the assistant goes, whatever topic the call names (call 195). */
 const OPEN_QUESTIONS = "open-questions";
@@ -101,12 +102,13 @@ function repeatCandidates<T extends { date?: string }>(
 }
 
 /**
- * Saves a founder decision. The log is append-only, and a newer decision on
- * the same point applies (decision 207), so capture writes no conflict card.
- * A decision that says the same (`normaliseText`, the quote left out) as one
- * of its `repeatCandidates` is that decision and is not written again; of two
- * such decisions the newer one is named. This catches the end-of-chat save of
- * decisions captured earlier in the chat.
+ * Saves a founder decision as reported: it waits for the founder's yes, and a
+ * confirmed decision beats it until then (decision 791), so capture writes no
+ * conflict card. A decision that says the same (`normaliseText`, the quote left
+ * out) as the newest confirmed one or as one of its `repeatCandidates` is that
+ * decision and is not written again; of two such decisions the confirmed one is
+ * named, else the newer. This catches the end-of-chat save of decisions captured
+ * earlier in the chat, and a confirmed decision said again after a contrary report.
  */
 async function saveDecision(
   sent: Sent,
@@ -117,17 +119,25 @@ async function saveDecision(
   const today = ctx.today();
   const words = blockText(sent.text);
   const key = normaliseText(withoutQuote(words));
-  const candidates = repeatCandidates(
-    newestDecisions(state.decisions, state.decisions.length),
-    today,
-  );
+  const newestFirst = [...state.decisions].reverse();
+  // The founder's bookkeeping on the team and the skills is no word on anything else.
+  const applies = newestFirst.find((d) => isConfirmed(d) && !isBookkeeping(d));
+  const candidates: Decision[] = [
+    ...(applies === undefined ? [] : [applies]),
+    ...repeatCandidates(newestFirst, today),
+  ];
   const same =
     key === "" ? undefined : candidates.find((d) => normaliseText(withoutQuote(d.text)) === key);
   if (same) {
     return {
       saved: same.id,
       duplicate: true,
-      message: fill(MESSAGES.CAPTURE_DECISION_DUPLICATE, { id: same.id }),
+      message: fill(
+        isConfirmed(same)
+          ? MESSAGES.CAPTURE_DECISION_DUPLICATE
+          : MESSAGES.CAPTURE_DECISION_DUPLICATE_REPORTED,
+        { id: same.id },
+      ),
     };
   }
 

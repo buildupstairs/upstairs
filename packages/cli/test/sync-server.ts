@@ -1,8 +1,12 @@
+import { randomUUID } from "node:crypto";
 import {
+  decisionStatus,
+  isOldReport,
   ROOM_LETTER,
   ROOMS,
   RecordChangeSchema,
   SyncPushSchema,
+  SyncSettleSchema,
   SyncedStateSchema,
   stateRecords,
   type RecordChange,
@@ -15,7 +19,8 @@ import {
 // every push raises, and the server's rules as far as the CLI meets them: a push on an old
 // revision is stale_revision and writes nothing, a sync never removes the company or a plan, a
 // card the files removed is dismissed, never deleted, and an import works once. The answers
-// have the shape of the web app's sync route.
+// have the shape of the web app's sync route. /api/sync/settle takes SyncSettleSchema and
+// answers with SyncSettleAnswerSchema or a code of SYNC_ERRORS (decision 795).
 
 export const ORIGIN = "https://buildupstairs.com";
 export const TOKEN = "dG9rZW4tZm9yLXRoZS11bml0LXRlc3Qtb25seS1ub3Q";
@@ -53,6 +58,12 @@ export type FakeSync = {
   answerUndoNext: (status: number, body: unknown) => void;
   /** The next undo is applied, and then its answer never arrives (a timeout after the commit). */
   dropUndoAnswerNext: () => void;
+  /** The next POST to /api/sync/settle answers this status and body, and changes nothing. */
+  answerSettleNext: (status: number, body: unknown) => void;
+  /** The next settle or its undo is applied, and then its answer never arrives. */
+  dropSettleAnswerNext: () => void;
+  /** The numbers of decisions the Desk settled, which its state no longer shows. */
+  held: () => number[];
   /** The next GET's answer is the state of now, but arrives only once the returned release runs. */
   answerLateNext: () => () => void;
   /** How many answers wait for their release. */
@@ -156,7 +167,7 @@ function applied(
 
 export function fakeSync(
   start: SyncedState = empty(),
-  opts: { revision?: number; company?: string; token?: string } = {},
+  opts: { revision?: number; company?: string; token?: string; today?: string } = {},
 ): FakeSync {
   let state = structuredClone(start);
   // Older weeks' records stay in the database; the fake keeps them beside the state.
@@ -220,6 +231,73 @@ export function fakeSync(
     return json(200, { decision: Number(decision.id.slice(1)) });
   };
 
+  const settleNext: [number, unknown][] = [];
+  let dropSettleAnswers = 0;
+  let held: number[] = [];
+  type Settled = { before: SyncedState["decisions"]; number: number; undone: boolean };
+  const events = new Map<string, Settled>();
+  const numberOf = (id: string): number => Number(id.slice(1));
+
+  /** The yes or no to a reported decision, and its undo, as the database's functions do them. */
+  const settle = (body: unknown): Response => {
+    const queued = settleNext.shift();
+    if (queued) return json(...queued);
+    const read = SyncSettleSchema.safeParse(body);
+    if (!read.success) return json(400, { error: "bad_request" });
+    const sent = read.data;
+    let answer: { event: string; decision?: number };
+    if (sent.op === "undo") {
+      const event = events.get(sent.event);
+      if (event === undefined || event.undone) return json(409, { error: "not_undoable" });
+      event.undone = true;
+      held = held.filter((n) => n !== event.number);
+      desk((s) => {
+        s.decisions = event.before;
+      });
+      answer = { event: sent.event, decision: event.number };
+    } else {
+      const now = state.decisions.find((d) => numberOf(d.id) === sent.decision);
+      if (now === undefined) return json(404, { error: "decision_not_found" });
+      if (now.text !== sent.text) return json(409, { error: "decision_changed" });
+      if (decisionStatus(now) !== "reported") return json(409, { error: "not_reported" });
+      const event = randomUUID();
+      events.set(event, {
+        before: structuredClone(state.decisions),
+        number: sent.decision,
+        undone: false,
+      });
+      answer = { event };
+      if (sent.op === "confirm" && isOldReport(now)) {
+        desk((s) => {
+          s.decisions = s.decisions.map((d) =>
+            d.id === now.id ? { ...d, confirmed: "founder" } : d,
+          );
+        });
+        answer.decision = sent.decision;
+      } else {
+        const next = Math.max(...held, ...state.decisions.map((d) => numberOf(d.id))) + 1;
+        held.push(sent.decision);
+        desk((s) => {
+          s.decisions = s.decisions.filter((d) => d.id !== now.id);
+          if (sent.op === "discard") return;
+          s.decisions.push({
+            id: `D${next}`,
+            date: opts.today ?? "2027-01-06",
+            origin: "founder",
+            source: `upstairs desk ${now.id}`,
+            text: now.text,
+          });
+        });
+        if (sent.op === "confirm") answer.decision = next;
+      }
+    }
+    if (dropSettleAnswers > 0) {
+      dropSettleAnswers -= 1;
+      throw new TypeError("fetch failed");
+    }
+    return json(200, answer);
+  };
+
   const lates: Promise<void>[] = [];
   let waiting = 0;
   let dropAnswers = 0;
@@ -237,12 +315,13 @@ export function fakeSync(
     if (offline.get || (method === "GET" && offline.pull) || (method === "POST" && offline.push)) {
       throw new TypeError("fetch failed");
     }
-    if (url !== `${ORIGIN}/api/sync` && url !== `${ORIGIN}/api/sync/undo`) {
+    if (!["", "/undo", "/settle"].some((path) => url === `${ORIGIN}/api/sync${path}`)) {
       throw new Error(`unexpected request ${method} ${url}`);
     }
     if (headers.get("authorization") !== `Bearer ${opts.token ?? TOKEN}`)
       return json(401, { error: "unauthorized" });
     if (url === `${ORIGIN}/api/sync/undo`) return undo(body);
+    if (url === `${ORIGIN}/api/sync/settle`) return settle(body);
     const queued = (method === "GET" ? next.GET : next.POST).shift();
     if (queued) return json(...queued);
     if (method === "GET") {
@@ -251,7 +330,7 @@ export function fakeSync(
         revision,
         state,
         revisions: {},
-        held: { decisions: [], nextSeq: nextSeq() },
+        held: { decisions: held, nextSeq: nextSeq() },
       });
     }
     const push = SyncPushSchema.parse(body);
@@ -328,6 +407,13 @@ export function fakeSync(
     answerUndoNext: (status, body) => {
       undoNext.push([status, body]);
     },
+    answerSettleNext: (status, body) => {
+      settleNext.push([status, body]);
+    },
+    dropSettleAnswerNext: () => {
+      dropSettleAnswers += 1;
+    },
+    held: () => [...held],
     waiting: () => waiting,
     answerLateNext: () => {
       let release = (): void => undefined;

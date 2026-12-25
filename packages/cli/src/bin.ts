@@ -1,4 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
+import { askOn } from "./ask.ts";
 import { run } from "./main.ts";
 import type { Io } from "./io.ts";
 import { exitCode, lineWriter } from "./output.ts";
@@ -15,6 +16,11 @@ const io: Io = {
   now: () => new Date(),
   nodeVersion: process.versions.node,
   terminal: process.stdin.isTTY === true,
+  ask: async (question) => {
+    // What the question is about must be on the screen before it.
+    await Promise.all([stdout.flush(), stderr.flush()]);
+    return askOn(process.stdin, process.stdout)(question);
+  },
   sleep: async (ms) => {
     await wait(ms);
   },

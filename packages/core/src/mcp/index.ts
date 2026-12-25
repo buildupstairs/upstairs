@@ -30,7 +30,15 @@ export {
   type ToolOutput,
   type ToolResult,
 } from "./frame.ts";
-export { blockText, lineText, matchScore, normaliseText, words, type Searchable } from "./text.ts";
+export {
+  blockText,
+  lineText,
+  runText,
+  matchScore,
+  normaliseText,
+  words,
+  type Searchable,
+} from "./text.ts";
 // The input types and the source line the tools use, for a server that writes as a tool would
 // (the cloud run's result route, P10b-1).
 export { line, readFact, SOURCE_MAX, text, writtenSource, type Fact } from "./tools/shared.ts";

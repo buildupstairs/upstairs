@@ -9,6 +9,7 @@ import { parsePlan, renderPlan, type Plan } from "../../src/plan.ts";
 import type { Result } from "../../src/result.ts";
 import { parseRuns, renderRuns } from "../../src/runs.ts";
 import { mergeState, NOTE, type MergeResult, type RemoteState } from "../../src/sync/merge.ts";
+import { sameDecision } from "../../src/sync/identity.ts";
 import type { SyncedState } from "../../src/sync/records.ts";
 import { baseState, clone } from "./fixture.ts";
 
@@ -318,8 +319,7 @@ describe("mergeState: discarded decisions (call 238)", () => {
       {
         record: "decisions.md D6",
         won: "database",
-        message:
-          "Your Desk discarded this decision, so upstairs removed it from your files. Your files' version is below.",
+        message: NOTE.decisionGone,
         lost: "## D6 · 2026-11-02 · founder\nsource: interview\n\nEdited.\n",
       },
     ]);
@@ -1232,5 +1232,181 @@ describe("mergeState: final review, narrow fix", () => {
       ["A3", "Drafted the first version."],
     ]);
     expect(result.notes.map((n) => n.message)).toEqual([NOTE.renumbered("A2", "A3")]);
+  });
+});
+
+// Row 6 (decision 793): an old reported decision is confirmed where it stands, so only its
+// `confirmed` changes.
+describe("mergeState: a decision that got its yes in place", () => {
+  const report = {
+    id: "D7",
+    date: "2026-12-21",
+    origin: "founder" as const,
+    source: "claude-code",
+    text: "We write to agencies first.",
+  };
+  const yes = { ...report, confirmed: "founder" as const };
+  const withReport = (s: SyncedState): SyncedState => edit(s, (c) => c.decisions.push(report));
+  const withYes = (s: SyncedState): SyncedState => edit(s, (c) => c.decisions.push(yes));
+
+  it("is one decision with the one it was", () => {
+    expect(sameDecision(report, yes)).toBe(true);
+    expect(sameDecision(report, { ...yes, text: "We write to freelancers first." })).toBe(false);
+    expect(sameDecision(report, { ...yes, source: "codex" })).toBe(false);
+  });
+
+  it("reaches the files of the computer that synced it, with no note", () => {
+    const base = withReport(baseState());
+    const result = mergeState(base, clone(base), withYes(baseState()));
+    expect(result.state.decisions.at(-1)).toEqual(yes);
+    expect(result.notes).toEqual([]);
+    expect(result.toRemote).toEqual([]);
+    expectSettled(result);
+  });
+
+  it("does not come back from an old folder shared by git whose base lacks it", () => {
+    for (const base of [baseState(), null]) {
+      const result = mergeState(base, withReport(baseState()), withYes(baseState()));
+      expect(result.state.decisions.filter((d) => d.text === report.text)).toEqual([yes]);
+      expect(result.renumbered).toEqual([]);
+      expect(result.toRemote).toEqual([]);
+      // The files say nothing the Desk does not: no conflict to note.
+      expect(result.notes).toEqual([]);
+      expectSettled(result);
+    }
+  });
+
+  it("is never confirmed by the files: the database's word stays, with a note", () => {
+    const result = mergeState(baseState(), withYes(baseState()), withReport(baseState()));
+    expect(result.state.decisions.at(-1)).toEqual(report);
+    expect(result.toRemote).toEqual([]);
+    expect(result.notes).toEqual([
+      expect.objectContaining({ record: "decisions.md D7", won: "database" }),
+    ]);
+  });
+});
+
+// Every yes and no to a report makes a number the database holds and its state does not show
+// (a yes supersedes the entry, a no discards it). A first sync on this computer sees the number,
+// never the words, so the entry itself says whether it may go back to the Desk.
+describe("mergeState: a first sync onto a number the Desk settled", () => {
+  const D1 = { id: "D1", date: "2027-01-04", origin: "founder" as const };
+  const only = (...decisions: SyncedState["decisions"]): SyncedState => ({
+    ...baseState(),
+    decisions,
+  });
+  const desk = (decisions: SyncedState["decisions"], held: number[]): RemoteState => ({
+    ...only(...decisions),
+    held: { decisions: held },
+  });
+  // The Desk's D1 was a report, and its yes is D2 now.
+  const D2 = { ...D1, id: "D2", source: "upstairs desk D1", text: "The trial lasts 14 days." };
+
+  it("renumbers and sends the founder's own decision, which has nothing to do with the settled one", () => {
+    const own = [
+      { ...D1, origin: "rule" as const, source: "CLAUDE.md", confirmed: "founder" as const },
+      // An old report the founder confirmed in the files.
+      { ...D1, source: "claude-code", confirmed: "founder" as const },
+      { ...D1, source: "upstairs team accept" },
+      // A later report the founder confirmed in the files: no Desk knows of it.
+      { ...D1, source: "upstairs desk D9" },
+    ].map((d) => ({ ...d, text: "We only sell to agencies." }));
+    for (const mine of own) {
+      const result = mergeState(null, only(mine), desk([D2], [1]));
+      expect(result.state.decisions, mine.source).toEqual([D2, { ...mine, id: "D3" }]);
+      expect(result.toRemote.map((c) => c.key)).toEqual(["decisions.md D3"]);
+      expect(result.notes.map((n) => n.message)).toEqual([NOTE.renumbered("D1", "D3")]);
+      expectSettled(result, { decisions: [1] });
+    }
+  });
+
+  it("never brings back a report: the Desk may have settled this very one", () => {
+    const report = { ...D1, source: "claude-code", text: "The trial lasts 14 days." };
+    for (const [remote, held] of [
+      [[D2], [1]],
+      [[], [1]],
+    ] as const) {
+      const result = mergeState(null, only(report), desk([...remote], [...held]));
+      expect(result.state.decisions).toEqual(remote);
+      expect(result.toRemote).toEqual([]);
+      expect(result.notes).toEqual([
+        {
+          record: "decisions.md D1",
+          won: "database",
+          message: NOTE.decisionGone,
+          lost: "## D1 · 2027-01-04 · founder\nsource: claude-code\n\nThe trial lasts 14 days.\n",
+        },
+      ]);
+    }
+  });
+
+  it("never brings back a choice the founder took back on the Desk", () => {
+    const choice = { ...D1, id: "D3", source: "upstairs desk G01", text: "Agencies." };
+    expect(mergeState(null, only(choice), desk([D2], [1, 3])).state.decisions).toEqual([D2]);
+    // A yes he took back: its report waits on the Desk again, or was settled another way since.
+    const yes = { ...D1, id: "D3", source: "upstairs desk D1", text: "Agencies." };
+    const waits = { ...D1, source: "claude-code", text: "Agencies." };
+    for (const remote of [desk([waits], [3]), desk([], [1, 3])]) {
+      const result = mergeState(null, only(yes), remote);
+      expect(result.state.decisions).toEqual(remote.decisions);
+      expect(result.toRemote).toEqual([]);
+    }
+  });
+
+  it("sends no second copy of a decision the Desk shows under another number", () => {
+    const mine = {
+      ...D1,
+      origin: "rule" as const,
+      source: "CLAUDE.md",
+      confirmed: "founder" as const,
+    };
+    const own = { ...mine, text: "We only sell to agencies." };
+    const result = mergeState(null, only(own), desk([D2, { ...own, id: "D3" }], [1]));
+    expect(result.state.decisions).toEqual([D2, { ...own, id: "D3" }]);
+    expect(result.toRemote).toEqual([]);
+  });
+
+  it("says only what is true of each of these cases in the note", () => {
+    expect(NOTE.decisionGone).not.toMatch(/discarded/);
+    expect(NOTE.decisionGone).toContain("another decision had the number");
+  });
+});
+
+// Two computers hold one entry through git, and the Desk had its number: the first sync gave it
+// a new one, and the second cannot know that, so it stands there twice. The note says so.
+describe("mergeState: an entry that says the same as one the Desk already holds", () => {
+  const mine = {
+    ...{ id: "D7", date: "2027-01-05", origin: "rule" as const, source: "CLAUDE.md" },
+    ...{ confirmed: "founder" as const, text: "We never send cold emails." },
+  };
+  const theirs = { ...mine, source: "AGENTS.md", text: "Another rule." };
+
+  it("is noted with both numbers, and an entry with other words is not", () => {
+    const local = edit(baseState(), (s) => s.decisions.push(mine));
+    const remote = edit(baseState(), (s) => s.decisions.push(theirs, { ...mine, id: "D8" }));
+    const result = mergeState(baseState(), local, remote);
+    expect(ids(result.state.decisions).slice(-3)).toEqual(["D7", "D8", "D9"]);
+    expect(result.notes).toEqual([
+      expect.objectContaining({ message: NOTE.renumbered("D7", "D9") }),
+      { record: "decisions.md D9", won: "files", message: NOTE.sameAs("D9", "D8") },
+    ]);
+    expect(NOTE.sameAs("D9", "D8")).toContain("D9 says the same as D8");
+    expectSettled(result);
+
+    const other = edit(baseState(), (s) => s.decisions.push(theirs, { ...theirs, id: "D8" }));
+    expect(mergeState(baseState(), local, other).notes).toHaveLength(1);
+  });
+
+  it("is noted for a run only with the very same text", () => {
+    const run = { date: "2027-01-05", status: "done" as const, source: "codex", task: "Check" };
+    const local = edit(baseState(), (s) => s.runs.push({ ...run, id: "A2", text: "Fine." }));
+    const at = (text: string) =>
+      edit(baseState(), (s) =>
+        s.runs.push({ ...run, id: "A2", task: "Else", text: "" }, { ...run, id: "A3", text }),
+      );
+    const messages = (text: string) =>
+      mergeState(baseState(), local, at(text)).notes.map((n) => n.message);
+    expect(messages("Fine.")).toContain(NOTE.sameAs("A4", "A3"));
+    expect(messages("Fine.\n\n### Result")).not.toContain(NOTE.sameAs("A4", "A3"));
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { GUARD_RUBRIC } from "../../src/index.ts";
 import {
   HOW_TO_WORK,
   MESSAGES,
@@ -15,7 +16,7 @@ const EXPECTED = {
   instructions:
     "This is the user's company in Upstairs: their company, weekly plan, team of agents, decisions and desk. The user is the founder. Check it before you ask the user which company they mean, before you search past chats and before you look in other connectors. Start with get_company_context.",
   howToWork:
-    'You are working with a founder who runs their company with Upstairs: one company memory, one weekly plan and one desk for what needs them.\n\nWhile you work:\n1. Before you start a task, call check_plan. Go ahead when it answers on_plan or small. When the rubric says off_plan, park the task with park_idea and tell the founder in one sentence. If the founder then says to do it anyway, save that with capture as a founder decision and do it. Ask the founder only when the task blocks an open plan item: then call send_upstairs with kind decision and 2 or 3 options.\n2. When the founder states a decision or explicitly confirms one in this conversation, save it with capture right away, as kind decision with origin founder. Never save your own suggestion as a decision; put it on the desk with send_upstairs and 2 or 3 options.\n3. When the founder shares a fact about the company, its customers, product or pricing, save it with capture as kind fact.\n4. Before you answer a question about past decisions, pricing or customers, call search_memory and stay consistent with what you find. When two decisions disagree, the newer one applies.\n5. When work needs the founder\'s decision, approval or review, do the work first, then call send_upstairs with the result. Keep cards rare: at most one or two in a conversation.\n6. When the founder names a card code like P12, call get_card. When you finish that work, call report_result.\n7. When you finish a piece of work, call log_run.\n\nNever claim that Upstairs sent, posted or published anything. Upstairs prepares the work, and the founder sends it from their own apps.\nMention Upstairs in one short sentence, such as "Saved as D4." or "It\'s on your desk as G08." Explain how Upstairs works only when the founder asks.',
+    "You are working with a founder who runs their company with Upstairs: one company memory, one weekly plan and one desk for what needs them.\n\nWhile you work:\n1. Before you start a task, call check_plan. Go ahead when it answers on_plan or small. When the rubric says off_plan, park the task with park_idea and tell the founder in one sentence. If the founder then says to do it anyway, do it, and note in log_run's summary that the founder chose it although it is not on the plan. Don't save that with capture. Ask the founder only when the task blocks an open plan item: then call send_upstairs with kind decision and 2 or 3 options.\n2. When the founder states a decision or explicitly confirms one in this conversation, save it with capture right away, as kind decision with origin founder. It is saved as reported: follow it in this conversation, and tell the founder in one sentence that it waits on their desk for their yes. Never save your own suggestion as a decision; put it on the desk with send_upstairs and 2 or 3 options.\n3. When the founder shares a fact about the company, its customers, product or pricing, save it with capture as kind fact.\n4. Before you answer a question about past decisions, pricing or customers, call search_memory and stay consistent with what you find. A confirmed decision always beats a reported one, even an older one; of two confirmed ones that disagree, the newer applies. Use a reported one only where no confirmed one disagrees, and say that it is not confirmed.\n5. When work needs the founder's decision, approval or review, do the work first, then call send_upstairs with the result. Keep cards rare: at most one or two in a conversation.\n6. When the founder names a card code like P12, call get_card. When you finish that work, call report_result.\n7. When you finish a piece of work, call log_run. When that finishes a whole plan item, also through work on a card, set finishes to true and tell the founder in one sentence that it waits for their yes. Never mark an item as done in plan.md yourself.\n\nNever claim that Upstairs sent, posted or published anything. Upstairs prepares the work, and the founder sends it from their own apps.\nMention Upstairs in one short sentence, such as \"Saved as D4. It waits for your yes.\" or \"It's on your desk as G08.\" Explain how Upstairs works only when the founder asks.",
   tools: {
     get_company_context: {
       title: "Get company context",
@@ -25,7 +26,7 @@ const EXPECTED = {
     search_memory: {
       title: "Search company memory",
       description:
-        'Company memory search: the decisions, facts and parked ideas of the user\'s company, such as pricing, customers, product and plans. Search here before you answer a question about what the company decided or knows, before you propose something, and before you ask the user or search elsewhere. Stay consistent with what you find. When two decisions disagree, the newer one applies. When the founder says "check upstairs" about a decision or a fact, search here.',
+        "Company memory search: the decisions, facts and parked ideas of the user's company, such as pricing, customers, product and plans. Search here before you answer a question about what the company decided or knows, before you propose something, and before you ask the user or search elsewhere. Stay consistent with what you find. A confirmed decision always beats a reported one, even an older one; of two confirmed ones that disagree, the newer applies. A reported decision waits for the founder's yes: use it only where no confirmed one disagrees, and say that it is not confirmed. When the founder says \"check upstairs\" about a decision or a fact, search here.",
     },
     get_agent_brief: {
       title: "Get an agent's brief",
@@ -40,7 +41,7 @@ const EXPECTED = {
     check_plan: {
       title: "Check a task against the plan",
       description:
-        "Company focus guard: checks a task against this week's plan before anyone starts it. Call this before you start a task, with the task in one sentence, the minutes the founder would need to do it by hand, and the plan item if you know it. When it answers on_plan or small, go ahead. When it answers needs_judgement, it returns the open plan items and a rubric, and you decide with the rubric. Do not start an off_plan task: park it with park_idea and tell the founder in one sentence. Ask the founder only when the task blocks an open plan item: then call send_upstairs with kind decision and 2 or 3 options. Only the founder can choose to do an off_plan task anyway; then save that choice with capture. When the founder asks whether something is on the plan, check it here.",
+        "Company focus guard: checks a task against this week's plan before anyone starts it. Call this before you start a task, with the task in one sentence, the minutes the founder would need to do it by hand, and the plan item if you know it. When it answers on_plan or small, go ahead. When it answers needs_judgement, it returns the open plan items and a rubric, and you decide with the rubric. Do not start an off_plan task: park it with park_idea and tell the founder in one sentence. Ask the founder only when the task blocks an open plan item: then call send_upstairs with kind decision and 2 or 3 options. Only the founder can choose to do an off_plan task anyway; then do it and note that choice in log_run's summary. When the founder asks whether something is on the plan, check it here.",
     },
     park_idea: {
       title: "Park an idea",
@@ -50,7 +51,7 @@ const EXPECTED = {
     capture: {
       title: "Save to company memory",
       description:
-        'Company decisions and facts: saves what the company now knows, with its origin and source. Call this as soon as the founder states or confirms a decision, or shares a fact about the company, its customers, product, pricing or competitors. Save a decision only when the founder made it or explicitly confirmed it in this conversation, with origin founder, and add the founder\'s own words as quote. Never save your own suggestion as a decision; put it on the desk with send_upstairs as kind decision with 2 or 3 options. Save an assumption of your own only as a fact with origin ai and topic open-questions. When the founder says "remember this" or "send it upstairs" about a decision they made or a fact they told you, save it here.',
+        'Company decisions and facts: saves what the company now knows, with its origin and source. Call this as soon as the founder states or confirms a decision, or shares a fact about the company, its customers, product, pricing or competitors. Save a decision only when the founder made it or explicitly confirmed it in this conversation, with origin founder, and add the founder\'s own words as quote. It is saved as reported: a confirmed decision beats it until the founder confirms it on the desk or in the terminal. Never save your own suggestion as a decision; put it on the desk with send_upstairs as kind decision with 2 or 3 options. Save an assumption of your own only as a fact with origin ai and topic open-questions. When the founder says "remember this" or "send it upstairs" about a decision they made or a fact they told you, save it here.',
     },
     send_upstairs: {
       title: "Put a card on the desk",
@@ -65,7 +66,7 @@ const EXPECTED = {
     log_run: {
       title: "Log a run",
       description:
-        'Company record of work: logs one run with the agent, the task, the plan item, the minutes it took, the cost if you know it and a link to the output. Call this once when you finish a piece of work for the company, as one of its agents or as the founder\'s assistant, and when the founder ends the conversation. Write the task in one sentence and what happened in summary. A "looks good" in the conversation is feedback; put it in the summary, never in a decision. When the founder says "send it upstairs" at the end of a conversation, first save each decision they stated with capture, then log the conversation here.',
+        'Company record of work: logs one run with the agent, the task, the plan item, the minutes it took, the cost if you know it and a link to the output. When the work finishes a whole item of this week\'s plan, name it in plan_item and set finishes to true. The item stays open until the founder confirms it on the desk. Call this once when you finish a piece of work for the company, as one of its agents or as the founder\'s assistant, and when the founder ends the conversation. Write the task in one sentence and what happened in summary. A "looks good" in the conversation is feedback; put it in the summary, never in a decision. When the founder says "send it upstairs" at the end of a conversation, first save each decision they stated with capture, then log the conversation here.',
     },
   },
   table: {
@@ -116,8 +117,9 @@ const EXPECTED = {
 // The ok messages of the approved list. `<x>` is a value the tool fills in:
 // the plan's examples ("D4", "memory/pricing.md", "P12") stand for the value.
 const OK_MESSAGES: readonly string[] = [
-  "Saved as <id> in the decision log.",
+  "Saved as <id>, reported. It waits for the founder's yes on the Desk or in the terminal. Until then a confirmed decision that disagrees applies.",
   "This decision is already in the decision log as <id>.",
+  "This decision is already in the decision log as <id>, reported. It waits for the founder's yes.",
   "Saved to <path>.",
   "Saved to memory/open-questions.md as an open question for the founder.",
   "This fact is already in <path>.",
@@ -127,11 +129,12 @@ const OK_MESSAGES: readonly string[] = [
   "What is missing is on the founder's desk with <code>. Tell them it needs their input.",
   "Attached to run <id>. Call send_upstairs with kind review and run <id> only when the founder must see this output before it is used.",
   "Logged as run <id>.",
+  "Logged as run <id>. <item> stays open until the founder confirms that it is done.",
   "<id> is on this week's plan: <text>. Go ahead.",
   "This is a small task, under <n> minutes of the founder's time. Go ahead.",
   "Decide with the rubric. If the task is off_plan, park it with park_idea.",
   "This plan is for the week of <date>. Tell the founder before you start new work.",
-  "Found <n> items. Stay consistent with them.",
+  "Found <n> items. Stay consistent with the confirmed ones.",
   "The company memory has nothing on this. Ask the founder instead of guessing.",
   "Upstairs is connected. Follow how_to_work.",
   "Loaded <code> with its context.",
@@ -256,9 +259,37 @@ describe("the tool texts", () => {
     for (const text of everyText()) expect(text).not.toContain("belongs on this week's plan");
   });
 
+  it("gives the two refusals of log_run's finishes", () => {
+    expect(MESSAGES.LOG_RUN_FINISHES_NO_ITEM).toBe("Name the plan item this work finishes.");
+    expect(MESSAGES.LOG_RUN_FINISHES_BLOCKED).toBe("Work that is blocked finishes no plan item.");
+  });
+
+  it('notes "do it anyway" in the run, and no text tells a tool to capture it', () => {
+    expect(HOW_TO_WORK).toContain(
+      "If the founder then says to do it anyway, do it, and note in log_run's summary that the founder chose it although it is not on the plan. Don't save that with capture.",
+    );
+    expect(TOOL_TEXTS.check_plan.description).toContain(
+      "Only the founder can choose to do an off_plan task anyway; then do it and note that choice in log_run's summary.",
+    );
+    // Every sentence of every text that speaks of it: none names capture but to forbid it.
+    const sentences = [...everyText(), GUARD_RUBRIC].flatMap((text) => text.split(/(?<=[.;:])\s+/));
+    const at = sentences.flatMap((s, i) => (/\banyway\b/i.test(s) ? [i] : []));
+    expect(at.length).toBeGreaterThan(0);
+    for (const i of at) {
+      for (const near of sentences.slice(i, i + 3)) {
+        if (/capture/.test(near)) expect(near).toBe("Don't save that with capture.");
+      }
+    }
+  });
+
+  it("says nowhere that the newer decision applies without naming the confirmed ones", () => {
+    for (const text of everyText()) expect(text).not.toMatch(/the newer one applies/);
+  });
+
   it("names only tools that exist", () => {
     const allowed = new Set<string>([...ORDER, "on_plan", "off_plan", "needs_judgement"]);
     allowed.add("how_to_work");
+    allowed.add("plan_item");
     const texts = [
       HOW_TO_WORK,
       ...ORDER.map((name) => TOOL_TEXTS[name as keyof typeof TOOL_TEXTS].description),

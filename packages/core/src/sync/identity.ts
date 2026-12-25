@@ -9,22 +9,17 @@ import type { SyncRecord } from "./records.ts";
 // field nobody edits later matches. Left out are the fields the Desk or a tool changes later: a
 // status, an idea's reason, a plan item's done, a run's minutes, cost and output. A card's or a
 // run's text may have grown by a block since, so one text need only begin with the other; a
-// decision's, an idea's and a plan item's text must be the same. mergeState uses it for a
-// number both sides hold that this machine's base lacks (files shared by git, or a first sync;
-// a decision there has its own rule in merge.ts), and the CLI's pending round for a record it
-// sent.
+// decision's, an idea's and a plan item's text must be the same. A decision's `confirmed` is left
+// out too: the founder's yes to an old report is set where it stands (decision 793).
+// mergeState uses it for a number both sides hold that this machine's base lacks (files shared
+// by git, or a first sync; a decision there has its own rule in merge.ts), and the CLI's
+// pending round for a record it sent.
 
 const same = (a: unknown, b: unknown): boolean => (a ?? null) === (b ?? null);
 const grown = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
 export function sameDecision(a: Decision, b: Decision): boolean {
-  return (
-    a.date === b.date &&
-    a.origin === b.origin &&
-    a.source === b.source &&
-    same(a.confirmed, b.confirmed) &&
-    a.text === b.text
-  );
+  return a.date === b.date && a.origin === b.origin && a.source === b.source && a.text === b.text;
 }
 
 export function sameIdea(a: ParkedIdea, b: ParkedIdea): boolean {

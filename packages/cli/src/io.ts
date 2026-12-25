@@ -14,6 +14,8 @@ export type Io = {
    * shell runs commands without one (the founder's option (a), 2026-12-19).
    */
   terminal: boolean;
+  /** Asks the founder on the terminal and gives what he typed; empty when he typed nothing. */
+  ask: (question: string) => Promise<string>;
   /** Waits `ms` milliseconds; tests record the wait instead. */
   sleep: (ms: number) => Promise<void>;
 };

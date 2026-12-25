@@ -11,6 +11,7 @@ export * from "./decisions.ts";
 export * from "./parked.ts";
 export * from "./desk.ts";
 export * from "./runs.ts";
+export * from "./reported.ts";
 export * from "./floors.ts";
 export * from "./folder.ts";
 export * from "./plan-logic.ts";
