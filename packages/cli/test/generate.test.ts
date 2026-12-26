@@ -20,7 +20,6 @@ import {
   parseParked,
   type CompanyFolder,
 } from "@upstairs/core";
-import { runsPerWeek } from "@upstairs/templates";
 import { afterEach, describe, expect, it } from "vitest";
 import { copy } from "../src/copy.ts";
 import {
@@ -145,7 +144,7 @@ describe("agentsSection", () => {
     const section = agentsSection(folder);
     expect(section).toContain("Company: Lumen. Offer: Bookkeeping for small studios in Zürich");
     expect(section).toContain("- P1: Publish three onboarding articles");
-    expect(section).not.toContain("P2");
+    expect(section).not.toContain("- P2:");
     expect(section).toContain("run the `upstairs-team-builder` skill");
     expect(section).toContain("upstairs/plan.md");
     expect(section).toContain("check_plan");
@@ -196,7 +195,7 @@ describe("agentsSection", () => {
       // Rule 4, right after the desk rule.
       expect(text).toContain(`\n4. ${MCP_RULE}\n`);
       expect(text).toMatch(/\n3\. Put anything that needs the founder[^\n]*\n[\s\S]*?```\n4\. /);
-      expect(text).toContain(`\n5. Never send, post or publish anything in the founder's name.`);
+      expect(text).toContain(`\n6. Never send, post or publish anything in the founder's name.`);
       expect(text).toContain(
         "When the Upstairs MCP server is connected, call `check_plan` instead. A task the founder could do by hand in under 30 minutes counts as small and may go ahead.",
       );
@@ -206,12 +205,26 @@ describe("agentsSection", () => {
     expect(quick).toContain("A task the founder could do by hand in under 15 minutes");
   });
 
+  it("asks for the plan item in the first line of a commit, right after the rule on log_run", async () => {
+    const folder = await lumenFolder();
+    const [juno] = folder.agents;
+    if (!juno) throw new Error("no Juno in the fixture");
+    const RULE =
+      "When you commit work for an item of this week's plan, name the item in the first line of the message, such as `feat(P2): write the invoice PDF`. When the project has its own format for commit messages, put the item at the end of the line, such as `(for P2)`. Name no item when the work serves none.";
+    for (const text of [agentsSection(folder), subagentFile(juno, folder)]) {
+      expect(count(text, RULE)).toBe(1);
+      const lines = text.split("\n");
+      const at = lines.findIndex((l) => l.includes(RULE));
+      expect(lines[at - 1]).toContain("and `log_run` when you finish a piece of work.");
+    }
+  });
+
   it("tells agents never to choose or decide for the founder (decision 429, option (a) of 2026-12-19)", async () => {
     const folder = await lumenFolder();
     const [juno] = folder.agents;
     if (!juno) throw new Error("no Juno in the fixture");
     const RULE =
-      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.";
+      "Never run `upstairs desk choose`, `upstairs decide`, `upstairs done` or `upstairs week new`; the founder runs them.";
     for (const text of [agentsSection(folder), subagentFile(juno, folder)]) {
       expect(count(text, RULE)).toBe(1);
       const lines = text.split("\n");
@@ -469,26 +482,24 @@ describe("writeAgentsSection", () => {
 });
 
 describe("subagentFile", () => {
-  it("gives an agent in the coding tool a runs line, not a budget of €0", async () => {
+  it("says that an agent runs in the coding tool, with no budget and no rhythm", async () => {
     const folder = await lumenFolder();
     const [juno] = folder.agents;
     if (!juno) throw new Error("no Juno in the fixture");
     const builder = { ...juno, role: "builder", budget: { ...juno.budget, monthly_eur: 0 } };
     const body = subagentFile(builder, folder);
-    expect(body).toContain(
-      "- Budget: about 9 runs a week in your coding tool, on that tool's plan",
-    );
-    expect(body).not.toContain("€0 a month");
+    expect(body).toContain("\n- Runs in the founder's coding tool, on that tool's plan\n");
+    expect(body).not.toMatch(/Budget:|a week in|€/);
   });
 
-  it("gives a support agent at €0 the own-tool line with the role's runs", async () => {
+  it("says that a support agent runs in the founder's own AI tool", async () => {
     const folder = await lumenFolder();
     const [juno] = folder.agents;
     if (!juno) throw new Error("no Juno in the fixture");
     const support = { ...juno, role: "support", budget: { ...juno.budget, monthly_eur: 0 } };
-    expect(subagentFile(support, folder)).toContain(
-      copy.generated.ownToolBudget(runsPerWeek("support")),
-    );
+    const body = subagentFile(support, folder);
+    expect(body).toContain("\n- Runs in the founder's own AI tool\n");
+    expect(body).not.toMatch(/Budget:|a week in|€/);
   });
 
   it("gives a cloud agent no budget line, since a budget never shows in a currency (784)", async () => {
@@ -497,7 +508,7 @@ describe("subagentFile", () => {
     if (!juno) throw new Error("no Juno in the fixture");
     const cloud = { ...juno, budget: { ...juno.budget, monthly_eur: 3 } };
     const body = subagentFile(cloud, folder);
-    expect(body).not.toMatch(/€|Budget:/);
+    expect(body).not.toMatch(/€|Budget:|Runs in/);
     expect(body).toContain("- Metric: `clicks_7d` from search_console\n\n");
   });
 

@@ -175,7 +175,7 @@ describe("upstairs decide", () => {
     const team = await lumen();
     expect(await run(["team", "apply"], io(team))).toBe(0);
     expect(await readFile(join(team, "AGENTS.md"), "utf8")).toContain(
-      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.",
+      "Never run `upstairs desk choose`, `upstairs decide`, `upstairs done` or `upstairs week new`; the founder runs them.",
     );
   });
 });

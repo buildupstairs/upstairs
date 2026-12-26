@@ -16,7 +16,7 @@ import { lumenFolder, lumenState, removeLumenFolders, testContext } from "./help
 
 // The texts are copied here on purpose: a change to one shows in two places.
 const ready = (code: string): string =>
-  `The result is on the founder's desk with ${code}. Tell them it is ready to review.`;
+  `The result is back on the founder's desk with ${code}. Nothing was sent to anyone. Tell them in one sentence that it waits there for their review, and do not say that you sent it.`;
 const missing = (code: string): string =>
   `What is missing is on the founder's desk with ${code}. Tell them it needs their input.`;
 const attached = (id: string): string =>

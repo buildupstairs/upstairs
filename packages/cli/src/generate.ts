@@ -27,7 +27,7 @@ import {
   type Issue,
   type Plan,
 } from "@upstairs/core";
-import { ROLES, runsInCodingTool, runsPerWeek } from "@upstairs/templates";
+import { ROLES, runsInCodingTool } from "@upstairs/templates";
 import { CLAUDE_FILE, CLAUDE_LOCAL_FILE, claudeImport } from "./claude-md.ts";
 import { readImportRecord } from "./import-record.ts";
 import { SETUP_SKILLS } from "./setup-skills.ts";
@@ -413,10 +413,7 @@ export function subagentFile(agent: Agent, folder: CompanyFolder): string {
   const atZero = agent.budget.monthly_eur === 0 && ROLES.some((r) => r.id === agent.role);
   // Runs in the founder's own tools only: a cloud agent's cap is an amount, and a budget never
   // shows in a currency (784).
-  if (atZero) {
-    const runs = runsPerWeek(agent.role);
-    lines.push(runsInCodingTool(agent.role) ? g.codingToolBudget(runs) : g.ownToolBudget(runs));
-  }
+  if (atZero) lines.push(runsInCodingTool(agent.role) ? g.inCodingTool : g.inOwnTool);
   lines.push("");
   const items = openItems(folder.plan, agent.slug);
   lines.push(...(items.length > 0 ? [g.yourItems, "", ...items] : [g.noItems]));

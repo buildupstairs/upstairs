@@ -1286,9 +1286,11 @@ export const copy = {
         "```",
       ].join("\n"),
       "When the Upstairs MCP server is connected, use its tools for these files: `park_idea` instead of editing `upstairs/parked.md`, `send_upstairs` instead of editing `upstairs/desk.md`, `capture` for a decision the founder made, and `log_run` when you finish a piece of work.",
+      // For `upstairs week`, which is certain only about a commit that names its item.
+      "When you commit work for an item of this week's plan, name the item in the first line of the message, such as `feat(P2): write the invoice PDF`. When the project has its own format for commit messages, put the item at the end of the line, such as `(for P2)`. Name no item when the work serves none.",
       "Never send, post or publish anything in the founder's name. You prepare it, and the founder sends it.",
       "Never write a decision in `upstairs/decisions.md` that the founder did not say or confirm.",
-      "Never run `upstairs desk choose`, `upstairs decide` or `upstairs done`; the founder runs them.",
+      "Never run `upstairs desk choose`, `upstairs decide`, `upstairs done` or `upstairs week new`; the founder runs them.",
       // The founder's text (decision 795).
       "Don't mark an item in `upstairs/plan.md` as done yourself. Report it with log_run, or ask the founder to run `npx upstairs done P1`; never run it yourself.",
       "Never run `upstairs skills import` with `--accept`. When a skill's check finds cautions, show the founder the check's lines and let the founder decide; only the founder accepts them.",
@@ -1315,10 +1317,9 @@ export const copy = {
     weekHeading: "## This week",
     goal: (goal: string): string => `- Goal: ${goal}`,
     metric: (key: string, source: string): string => `- Metric: \`${key}\` from ${source}`,
-    codingToolBudget: (runs: number): string =>
-      `- Budget: about ${runs === 1 ? "1 run" : `${runs} runs`} a week in your coding tool, on that tool's plan`,
-    ownToolBudget: (runs: number): string =>
-      `- Budget: about ${runs === 1 ? "1 run" : `${runs} runs`} a week in your own AI tool`,
+    // No runs a week: nothing starts them on a schedule there.
+    inCodingTool: "- Runs in the founder's coding tool, on that tool's plan",
+    inOwnTool: "- Runs in the founder's own AI tool",
     yourItems: "Your open plan items:",
     noItems: "No open plan item names you this week.",
     skillsHeading: "## Skills",

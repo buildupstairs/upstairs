@@ -1,5 +1,6 @@
 import type { ParkedIdea, Run } from "@upstairs/core";
 import { describe, expect, it } from "vitest";
+import { copy } from "../src/copy.ts";
 import {
   goalWords,
   matchWords,
@@ -113,6 +114,17 @@ describe("namesId", () => {
   ])("not %s", (subject) => {
     expect(namesId(subject, "P3")).toBe(false);
   });
+});
+
+// The rule in AGENTS.md tells an assistant to write exactly these two forms (0.1.5, text 4).
+it("knows the two forms that the rule on commits names", () => {
+  const rule = copy.generated
+    .rules(30, "2026-11-09", "", ".agents/skills")
+    .find((r) => r.startsWith("When you commit work"));
+  const forms = [...(rule ?? "").matchAll(/`([^`]*P2[^`]*)`/g)].map((m) => m[1] ?? "");
+  expect(forms).toEqual(["feat(P2): write the invoice PDF", "(for P2)"]);
+  for (const form of [forms[0] ?? "", `Write the invoice PDF ${forms[1] ?? ""}`])
+    expect(namesId(form, "P2")).toBe(true);
 });
 
 describe("place", () => {

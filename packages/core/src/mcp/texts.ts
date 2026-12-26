@@ -35,7 +35,7 @@ export const TOOL_TEXTS: Readonly<Record<ToolName, { title: string; description:
   search_memory: {
     title: "Search company memory",
     description:
-      "Company memory search: the decisions, facts and parked ideas of the user's company, such as pricing, customers, product and plans. Search here before you answer a question about what the company decided or knows, before you propose something, and before you ask the user or search elsewhere. Stay consistent with what you find. A confirmed decision always beats a reported one, even an older one; of two confirmed ones that disagree, the newer applies. A reported decision waits for the founder's yes: use it only where no confirmed one disagrees, and say that it is not confirmed. When the founder says \"check upstairs\" about a decision or a fact, search here.",
+      "Company memory search: the decisions, facts and parked ideas of the user's company, such as pricing, customers, product and plans. Search here before you answer a question about what the company decided or knows, before you propose something, and before you ask the user or search elsewhere. Stay consistent with what you find. When a decision has a question, its text is the founder's answer to that question; give both when you name it. A confirmed decision always beats a reported one, even an older one; of two confirmed ones that disagree, the newer applies. A reported decision waits for the founder's yes: use it only where no confirmed one disagrees, and say that it is not confirmed. When the founder says \"check upstairs\" about a decision or a fact, search here.",
   },
   get_agent_brief: {
     title: "Get an agent's brief",
@@ -60,7 +60,7 @@ export const TOOL_TEXTS: Readonly<Record<ToolName, { title: string; description:
   capture: {
     title: "Save to company memory",
     description:
-      'Company decisions and facts: saves what the company now knows, with its origin and source. Call this as soon as the founder states or confirms a decision, or shares a fact about the company, its customers, product, pricing or competitors. Save a decision only when the founder made it or explicitly confirmed it in this conversation, with origin founder, and add the founder\'s own words as quote. It is saved as reported: a confirmed decision beats it until the founder confirms it on the desk or in the terminal. Never save your own suggestion as a decision; put it on the desk with send_upstairs as kind decision with 2 or 3 options. Save an assumption of your own only as a fact with origin ai and topic open-questions. When the founder says "remember this" or "send it upstairs" about a decision they made or a fact they told you, save it here.',
+      'Company decisions and facts: saves what the company now knows, with its origin and source. Call this as soon as the founder states or confirms a decision, or shares a fact about the company, its customers, product, pricing or competitors. Save a decision only when the founder made it or explicitly confirmed it in this conversation, with origin founder, and add the founder\'s own words as quote. When a fact comes from a customer, add the customer\'s own words as quote too. Change nothing except this: leave out names, addresses and other contact details. It is saved as reported: a confirmed decision beats it until the founder confirms it on the desk or in the terminal. Never save your own suggestion as a decision; put it on the desk with send_upstairs as kind decision with 2 or 3 options. Save an assumption of your own only as a fact with origin ai and topic open-questions. When the founder says "remember this" or "send it upstairs" about a decision they made or a fact they told you, save it here.',
   },
   send_upstairs: {
     title: "Put a card on the desk",
@@ -75,7 +75,7 @@ export const TOOL_TEXTS: Readonly<Record<ToolName, { title: string; description:
   log_run: {
     title: "Log a run",
     description:
-      'Company record of work: logs one run with the agent, the task, the plan item, the minutes it took, the cost if you know it and a link to the output. When the work finishes a whole item of this week\'s plan, name it in plan_item and set finishes to true. The item stays open until the founder confirms it on the desk. Call this once when you finish a piece of work for the company, as one of its agents or as the founder\'s assistant, and when the founder ends the conversation. Write the task in one sentence and what happened in summary. A "looks good" in the conversation is feedback; put it in the summary, never in a decision. When the founder says "send it upstairs" at the end of a conversation, first save each decision they stated with capture, then log the conversation here.',
+      'Company record of work: logs one run with the agent, the task, the plan item, the minutes it took, the cost if you know it and a link to the output. When the work finishes a whole item of this week\'s plan, name it in plan_item and set finishes to true. The item stays open until the founder confirms it on the desk. Call this once when you finish a piece of work for the company, as one of its agents or as the founder\'s assistant, and when the founder ends the conversation. Write the task in one sentence and what happened in summary. When the work served an item of this week\'s plan, name it in plan_item, also when the item is not finished. A "looks good" in the conversation is feedback; put it in the summary, never in a decision. When the founder says "send it upstairs" at the end of a conversation, first save each decision they stated with capture, then log the conversation here.',
   },
 };
 
@@ -85,7 +85,7 @@ export const HOW_TO_WORK = `You are working with a founder who runs their compan
 While you work:
 1. Before you start a task, call check_plan. Go ahead when it answers on_plan or small. When the rubric says off_plan, park the task with park_idea and tell the founder in one sentence. If the founder then says to do it anyway, do it, and note in log_run's summary that the founder chose it although it is not on the plan. Don't save that with capture. Ask the founder only when the task blocks an open plan item: then call send_upstairs with kind decision and 2 or 3 options.
 2. When the founder states a decision or explicitly confirms one in this conversation, save it with capture right away, as kind decision with origin founder. It is saved as reported: follow it in this conversation, and tell the founder in one sentence that it waits on their desk for their yes. Never save your own suggestion as a decision; put it on the desk with send_upstairs and 2 or 3 options.
-3. When the founder shares a fact about the company, its customers, product or pricing, save it with capture as kind fact.
+3. When the founder shares a fact about the company, its customers, product or pricing, save it with capture as kind fact. Put a customer's own words in quote.
 4. Before you answer a question about past decisions, pricing or customers, call search_memory and stay consistent with what you find. A confirmed decision always beats a reported one, even an older one; of two confirmed ones that disagree, the newer applies. Use a reported one only where no confirmed one disagrees, and say that it is not confirmed.
 5. When work needs the founder's decision, approval or review, do the work first, then call send_upstairs with the result. Keep cards rare: at most one or two in a conversation.
 6. When the founder names a card code like P12, call get_card. When you finish that work, call report_result.
@@ -161,7 +161,7 @@ export const MESSAGES = {
   SEND_UPSTAIRS_SENT:
     "It's on the founder's desk as <code>. Say so in one sentence and do not repeat the card.",
   REPORT_RESULT_READY:
-    "The result is on the founder's desk with <code>. Tell them it is ready to review.",
+    "The result is back on the founder's desk with <code>. Nothing was sent to anyone. Tell them in one sentence that it waits there for their review, and do not say that you sent it.",
   REPORT_RESULT_BLOCKED:
     "What is missing is on the founder's desk with <code>. Tell them it needs their input.",
   REPORT_RESULT_RUN:
