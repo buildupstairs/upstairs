@@ -10,6 +10,7 @@ import { parked } from "./commands/parked.ts";
 import { skills } from "./commands/skills.ts";
 import { status } from "./commands/status.ts";
 import { team } from "./commands/team.ts";
+import { week } from "./commands/week.ts";
 import { copy } from "./copy.ts";
 import { UpdateRequired } from "./version.ts";
 import { VERSION, type Io } from "./io.ts";
@@ -40,6 +41,7 @@ const commands: Record<string, Command> = {
   decide,
   done,
   parked,
+  week,
   skills,
 };
 

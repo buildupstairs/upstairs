@@ -14,6 +14,10 @@ npx upstairs init
 
 Every command, and what `init` writes and never touches, is in the [command line tool's README](packages/cli/README.md). The setup for each tool is at [buildupstairs.com/setup](https://buildupstairs.com/setup).
 
+## Your last week
+
+One script that shows what got built in your repositories in the last 7 days, held against the three goals you had. It reads git on your computer and sends nothing. You need no account and no Upstairs for it: see [Your last week](scripts/your-last-week/README.md).
+
 ## What is here
 
 | Folder | What it holds |
@@ -22,6 +26,7 @@ Every command, and what `init` writes and never touches, is in the [command line
 | `packages/core` | The company folder's file format, the weekly plan and the focus guard, the local MCP tools and the shared types. |
 | `packages/templates` | The role catalog and which roles fit each stage. |
 | `packages/skills` | The base skills the command line tool installs, one `SKILL.md` each. |
+| `scripts/your-last-week` | A script on its own: your last 7 days in git, held against your goals. |
 
 ## Work on the code
 
@@ -30,6 +35,7 @@ You need Node 24 and pnpm 12.
 ```text
 pnpm install
 pnpm test
+pnpm test:scripts
 pnpm typecheck
 pnpm build
 ```

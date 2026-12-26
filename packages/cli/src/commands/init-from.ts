@@ -13,6 +13,7 @@ import {
   type GenerateResult,
 } from "../generate.ts";
 import type { Io } from "../io.ts";
+import { inGit } from "../root.ts";
 import { hasCode, kindOf } from "../skills.ts";
 import { UpdateRequired, VERSION_HEADERS } from "../version.ts";
 import { MAX_BUNDLE_BYTES, canCheckZips, printable, readBundle } from "../zip.ts";
@@ -426,5 +427,6 @@ export async function initFrom(args: string[], io: Io): Promise<number> {
   io.out(copy.initFrom.ready(root));
   printProposals(io, plan.proposals);
   io.out(plan.proposals.length > 0 ? copy.initFrom.nextProposals : copy.initFrom.next);
+  if (await inGit(root)) io.out(copy.initFrom.offerWeek);
   return 0;
 }

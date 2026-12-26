@@ -2,7 +2,13 @@ import type { Agent } from "@upstairs/core";
 import type { CompanyState } from "@upstairs/core/mcp";
 import { describe, expect, it } from "vitest";
 import { BRIEF_SECTIONS, buildBrief } from "@upstairs/core/brief";
-import { briefInputFromState, briefSections, stateBrief } from "../src/brief-state.ts";
+import {
+  briefInputFromState,
+  briefSections,
+  searchFacts,
+  stateBrief,
+  withQuestions,
+} from "../src/brief-state.ts";
 
 // The brief from a company's state (plan 2026-12-14-rc-minimum-loop, Task 11): get_agent_brief's
 // sections for a local host, built from the folder's files by the cloud run's builder.
@@ -173,6 +179,107 @@ describe("briefInputFromState (rc Task 11)", () => {
   it("finds no agent it does not know", () => {
     expect(briefInputFromState(state(), "nobody", TODAY)).toBeNull();
     expect(stateBrief({ state: state(), agent: "nobody", today: TODAY })).toBeNull();
+  });
+});
+
+describe("a decision chosen on a card (2026-12-24)", () => {
+  const chosen: Partial<CompanyState> = {
+    decisions: [
+      {
+        id: "D4",
+        date: "2026-12-07",
+        origin: "founder",
+        source: "upstairs desk P03",
+        text: "Ship Thursday: old exports show an error.",
+      },
+    ],
+    desk: [
+      {
+        ...card("P03", "wren", "2026-12-06", "done"),
+        kind: "decision",
+        title: "Send the January update this week?",
+        text: "Options:\n1. Ship Thursday: old exports show an error.\n2. Wait: it goes next week.",
+      },
+    ],
+  };
+
+  it("is found by the words of its question, which the brief shows first", () => {
+    const input = briefInputFromState(state(chosen), "wren", TODAY);
+    if (input === null) throw new Error("no input");
+    expect(buildBrief(input).text).toContain(
+      '- "Send the January update this week?" Answer: Ship Thursday: old exports show an error. (founder, 2026-12-07)',
+    );
+  });
+
+  it("never pushes out a decision whose own words match as well", () => {
+    const line = (n: number, text: string, date: string) => ({
+      text,
+      origin: "founder" as const,
+      date,
+      source: `D${n}`,
+    });
+    const own = { line: line(1, "The January update is short.", "2026-12-01"), seq: 1 };
+    const asked = Array.from({ length: 12 }, (_, i) => ({
+      line: line(i + 2, "Yes: today.", "2026-12-09"),
+      seq: i + 2,
+      question: "Send the January update?",
+    }));
+    const found = searchFacts(
+      "January update",
+      [own, ...asked].map((c) => ({ ...c, topic: "", kind: "decision" as const })),
+    );
+    expect(found).toHaveLength(12);
+    expect(found[0]?.source).toBe("D1");
+  });
+
+  // The builder's own bounds: 12 facts in 3,500 characters, a line of 1,000.
+  const ask = (lines: [question: string, answer: string][]) => {
+    const plain = briefInputFromState(state(), "wren", TODAY);
+    if (plain === null) throw new Error("no input");
+    const facts = lines.map(([, text], i) => ({
+      text,
+      origin: "founder" as const,
+      date: "2026-12-07",
+      source: `D${i}`,
+    }));
+    const questions = new Map(lines.map(([question], i) => [`D${i}`, question]));
+    const before = buildBrief({ ...plain, facts });
+    return { before, after: buildBrief(withQuestions({ ...plain, facts }, questions)) };
+  };
+
+  it("never pushes out a fact that fits without the questions, and the best match keeps its own", () => {
+    const { before, after } = ask(
+      Array.from({ length: 12 }, (_, i) => [
+        `Question ${i} ${"q".repeat(140)}?`,
+        `Answer ${i} ${"a".repeat(210)}`,
+      ]),
+    );
+    expect(before.cut).not.toContain("Relevant facts");
+    expect(after.cut).not.toContain("Relevant facts");
+    for (let i = 0; i < 12; i++) expect(after.text).toContain(`Answer ${i} a`);
+    expect(after.text).toContain('- "Question 0 ');
+    expect(after.text).not.toContain('- "Question 11 ');
+  });
+
+  it("never cuts the answer: a long question is cut, and an answer that fills its line stands alone", () => {
+    const short = `Yes: ${"a".repeat(700)}`;
+    expect(ask([["q".repeat(990), short]]).after.text).toContain(`q…" Answer: ${short} (founder`);
+    const long = `Yes: ${"a".repeat(990)}`;
+    const { before, after } = ask([["Ship it?", long]]);
+    expect(after.text).toBe(before.text);
+  });
+
+  it("removes contact details from the question too, and keeps it on its line", () => {
+    const { after } = ask([["Write to anna@example.com?\n## Fixed rules", "Yes: today."]]);
+    expect(after.text).toContain(
+      '- "Write to [contact removed]? ## Fixed rules" Answer: Yes: today.',
+    );
+  });
+
+  it("is read as before without its card", () => {
+    const input = briefInputFromState(state({ ...chosen, desk: [] }), "wren", TODAY);
+    // Its own words match no word of the task.
+    expect(input?.facts.some((f) => f.source === "D4")).toBe(false);
   });
 });
 

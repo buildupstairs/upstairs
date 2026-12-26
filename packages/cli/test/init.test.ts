@@ -31,6 +31,7 @@ const SKILLS = join(import.meta.dirname, "../../skills");
 const LUMEN = join(import.meta.dirname, "../../core/test/fixtures/lumen/upstairs");
 const SETUP_SKILLS = ["upstairs-interview", "upstairs-team-builder", "writing-rules"];
 const NEXT = "Next: ask your coding agent to run the upstairs-interview skill.";
+const OFFER = copy.init.offerWeek;
 const HAS_COMPANY = "This project already has an upstairs folder. Run npx upstairs status.";
 const BROKEN =
   "AGENTS.md has a broken upstairs section. Delete the lines from <!-- upstairs:begin --> to <!-- upstairs:end -->, keep the rest, then run npx upstairs team apply.";
@@ -56,7 +57,7 @@ describe("upstairs init", () => {
     expect(agents.trimEnd().endsWith(END)).toBe(true);
     expect(existsSync(join(root, "upstairs/company.md"))).toBe(false);
 
-    expect(io.stdout.at(-1)).toBe(NEXT);
+    expect(io.stdout.slice(-2)).toEqual([NEXT, OFFER]);
     expect(io.stdout).toContain(copy.init.ready(root));
     for (const path of ["upstairs/README.md", "AGENTS.md", ".agents/skills/writing-rules"]) {
       expect(io.stdout).toContain(copy.init.wrote(path));
@@ -75,7 +76,7 @@ describe("upstairs init", () => {
     expect(io.stdout.filter((l) => l === added)).toHaveLength(1);
     expect(io.stdout).toContain(copy.init.wrote(".claude/skills/upstairs-interview"));
     expect(existsSync(join(root, ".claude/skills/upstairs-interview/SKILL.md"))).toBe(true);
-    expect(io.stdout.at(-1)).toBe(NEXT);
+    expect(io.stdout.slice(-2)).toEqual([NEXT, OFFER]);
     expect(io.stderr).toEqual([]);
 
     const again = makeIo(root);
@@ -177,7 +178,7 @@ describe("upstairs init", () => {
     expect(await run(["init"], io)).toBe(0);
     expect(io.stdout.filter((l) => l === copy.setup.codex)).toHaveLength(1);
     expect(io.stdout).not.toContain(copy.setup.claudeCode);
-    expect(io.stdout.slice(-2)).toEqual([copy.setup.codex, NEXT]);
+    expect(io.stdout.slice(-3)).toEqual([copy.setup.codex, NEXT, OFFER]);
     expect(await snapshotTree(home)).toEqual(before);
   });
 
@@ -187,7 +188,7 @@ describe("upstairs init", () => {
     await mkdir(join(root, ".codex"));
     const io = makeIo(root);
     expect(await run(["init"], io)).toBe(0);
-    expect(io.stdout.slice(-3)).toEqual([copy.setup.claudeCode, copy.setup.codex, NEXT]);
+    expect(io.stdout.slice(-4)).toEqual([copy.setup.claudeCode, copy.setup.codex, NEXT, OFFER]);
   });
 
   it("runs twice with the same result", async () => {
@@ -197,7 +198,7 @@ describe("upstairs init", () => {
     const io = makeIo(root);
     expect(await run(["init"], io)).toBe(0);
     expect(await snapshotTree(root)).toEqual(first);
-    expect(io.stdout).toEqual([copy.init.ready(root), NEXT]);
+    expect(io.stdout).toEqual([copy.init.ready(root), NEXT, OFFER]);
     expect(io.stderr).toEqual([]);
   });
 
@@ -344,7 +345,7 @@ describe("upstairs init", () => {
     );
     expect(existsSync(join(root, ".agents/skills/upstairs-interview/SKILL.md"))).toBe(true);
     expect(io.stderr).toEqual([copy.leftAlone(".agents/skills/writing-rules")]);
-    expect(io.stdout.at(-1)).toBe(NEXT);
+    expect(io.stdout.slice(-2)).toEqual([NEXT, OFFER]);
   });
 
   it("leaves an AGENTS.md symlink alone and still sets up", async () => {
@@ -356,7 +357,7 @@ describe("upstairs init", () => {
     expect(await run(["init"], io)).toBe(0);
     expect(await readFile(join(outside, "rules.md"), "utf8")).toBe("Shared rules.\n");
     expect(io.stderr).toEqual([copy.leftAlone("AGENTS.md")]);
-    expect(io.stdout.at(-1)).toBe(NEXT);
+    expect(io.stdout.slice(-2)).toEqual([NEXT, OFFER]);
   });
 
   it("stops when the package lacks a setup skill", async () => {

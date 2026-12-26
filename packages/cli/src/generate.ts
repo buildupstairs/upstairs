@@ -13,16 +13,17 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  answered,
   FOLDER,
   isBookkeeping,
   isConfirmed,
   isSlug,
   loadFolder,
   parseFrontmatter,
+  questionOf,
   renderFrontmatter,
   type Agent,
   type CompanyFolder,
-  type Decision,
   type Issue,
   type Plan,
 } from "@upstairs/core";
@@ -146,12 +147,13 @@ const DECISION_CHARS = 300;
 /**
  * The decisions the founder confirmed, newest first, with the rule that they win over the plan
  * (row 2 of the plan to 2027-01-19); empty without one. What a tool reported is not shown,
- * so it never reads as confirmed.
+ * so it never reads as confirmed. A choice on a card stands after the card's question, which has
+ * room of its own beside the answer's DECISION_CHARS.
  */
-function decisionsBlock(decisions: Decision[] | undefined): string[] {
+function decisionsBlock({ decisions = [], desk = [] }: Partial<CompanyFolder>): string[] {
   const g = copy.generated;
   // The team below shows who was accepted and removed.
-  const all = (decisions ?? []).filter((d) => !isBookkeeping(d));
+  const all = decisions.filter((d) => !isBookkeeping(d));
   // decisions.md is in the order the decisions were made.
   const confirmed = all.filter(isConfirmed).reverse();
   if (confirmed.length === 0) return [];
@@ -161,7 +163,9 @@ function decisionsBlock(decisions: Decision[] | undefined): string[] {
       chars.length > DECISION_CHARS
         ? `${chars.slice(0, DECISION_CHARS).join("").trimEnd()}…${g.cutDecision}`
         : chars.join("");
-    return g.decision(d.id, d.date, text);
+    const question = questionOf(d, desk, decisions);
+    const asked = question === undefined ? undefined : oneLine(question);
+    return g.decision(d.id, d.date, answered(asked, text));
   });
   const older = confirmed.length - lines.length;
   const notes = [
@@ -196,7 +200,7 @@ export function agentsSection(folder: Partial<CompanyFolder>): string {
     lines.push(g.setup);
   } else {
     lines.push(g.intro, "", g.company(oneLine(company.name), oneLine(company.offer)), "");
-    lines.push(...decisionsBlock(folder.decisions));
+    lines.push(...decisionsBlock(folder));
     lines.push(...planBlock(folder.plan), "");
     const agents = folder.agents ?? [];
     if (agents.length === 0) {
@@ -404,7 +408,7 @@ export function subagentFile(agent: Agent, folder: CompanyFolder): string {
   ];
   const job = defuse(agent.job).trim();
   if (job !== "") lines.push("", g.jobHeading, "", job);
-  lines.push("", ...decisionsBlock(folder.decisions), g.weekHeading, "", g.goal(goal));
+  lines.push("", ...decisionsBlock(folder), g.weekHeading, "", g.goal(goal));
   lines.push(g.metric(oneLine(agent.metric.key), oneLine(agent.metric.source)));
   const atZero = agent.budget.monthly_eur === 0 && ROLES.some((r) => r.id === agent.role);
   // Runs in the founder's own tools only: a cloud agent's cap is an amount, and a budget never

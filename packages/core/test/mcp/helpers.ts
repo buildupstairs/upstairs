@@ -12,8 +12,10 @@ import {
   parseParked,
   parsePlan,
   parseRuns,
+  renderDecisions,
   renderDesk,
   renderParked,
+  type Decision,
   type DeskCard,
   type ParkedIdea,
   type Result,
@@ -61,13 +63,13 @@ export function lumenState(): CompanyState {
 
 const folders: string[] = [];
 
-/** Lists that replace Lumen's in a test: its parked ideas, its desk. */
-export type LumenOver = { parked?: ParkedIdea[]; desk?: DeskCard[] };
+/** Lists that replace Lumen's in a test: its parked ideas, its desk, its decisions. */
+export type LumenOver = { parked?: ParkedIdea[]; desk?: DeskCard[]; decisions?: Decision[] };
 
 /**
  * Copies the Lumen fixture to a new temp folder and adds `upstairs/runs.md`
- * with run A1. `over` replaces parked.md or desk.md, written by the core
- * renderers. Returns the folder that holds `upstairs/`. Remove the folders
+ * with run A1. `over` replaces parked.md, desk.md or decisions.md, written by the
+ * core renderers. Returns the folder that holds `upstairs/`. Remove the folders
  * with `removeLumenFolders` in `afterEach`.
  */
 export async function lumenFolder(over: LumenOver = {}): Promise<string> {
@@ -77,6 +79,8 @@ export async function lumenFolder(over: LumenOver = {}): Promise<string> {
   await writeFile(join(root, "upstairs/runs.md"), readFileSync(RUNS, "utf8"));
   if (over.parked) await writeFile(join(root, "upstairs/parked.md"), renderParked(over.parked));
   if (over.desk) await writeFile(join(root, "upstairs/desk.md"), renderDesk(over.desk));
+  if (over.decisions)
+    await writeFile(join(root, "upstairs/decisions.md"), renderDecisions(over.decisions));
   return root;
 }
 

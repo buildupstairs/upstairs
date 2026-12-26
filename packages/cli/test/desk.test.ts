@@ -196,7 +196,11 @@ describe("upstairs desk", () => {
     const { code, io } = await desk(root, ["choose", "G08", "2"]);
     expect(code).toBe(0);
     const line = "Onboarding checklist: it helps the five trial users this week.";
-    expect(io.stdout).toEqual([`Recorded D3: ${line}`, "G08 is done.", copy.desk.undoHint]);
+    expect(io.stdout).toEqual([
+      `Recorded D3: "Pick the next article" Answer: ${line}`,
+      "G08 is done.",
+      copy.desk.undoHint,
+    ]);
     const log = parseDecisions(await readFile(join(root, "upstairs/decisions.md"), "utf8"), "d");
     expect(log.ok && log.value.at(-1)).toEqual({
       id: "D3",
@@ -463,7 +467,7 @@ describe("upstairs desk and sync", () => {
     const { code, io } = await desk(root, ["choose", "G08", "1"], { env, fetch: server.fetch });
     expect(code).toBe(0);
     expect(io.stdout).toEqual([
-      "Recorded D3: Pricing for studios: it answers the question trial users ask most.",
+      'Recorded D3: "Pick the next article" Answer: Pricing for studios: it answers the question trial users ask most.',
       "G08 is done.",
       copy.desk.choseSynced("D3"),
     ]);
@@ -485,7 +489,14 @@ describe("upstairs desk and sync", () => {
     });
     expect(code).toBe(0);
     expect(io.stdout.at(-1)).toBe(copy.desk.choseSynced("D3"));
-    expect(here.server.state().decisions.at(-1)?.source).toBe("upstairs desk G08");
+    // The wire holds the option's words alone; the question stays on the card.
+    expect(here.server.state().decisions.at(-1)).toEqual({
+      id: "D3",
+      date: "2026-11-11",
+      origin: "founder",
+      source: "upstairs desk G08",
+      text: "Pricing for studios: it answers the question trial users ask most.",
+    });
     return here;
   }
 

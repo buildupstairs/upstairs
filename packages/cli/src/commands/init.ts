@@ -11,6 +11,7 @@ import {
 import type { Io } from "../io.ts";
 import { initFrom, looksLikeCodeOrZip } from "./init-from.ts";
 import { GITIGNORE, ignoreSyncState, README, setupProject, writeReadme } from "./setup.ts";
+import { inGit } from "../root.ts";
 import { printSetup } from "../tools.ts";
 import { SETUP_PATH, writeSetup } from "../setup-import.ts";
 
@@ -86,5 +87,6 @@ export async function init(args: string[], io: Io): Promise<number> {
   io.out(copy.init.ready(root));
   await printSetup(root, io);
   io.out(copy.init.next);
+  if (await inGit(root)) io.out(copy.init.offerWeek);
   return 0;
 }

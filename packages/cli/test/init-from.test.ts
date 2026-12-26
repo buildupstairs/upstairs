@@ -44,6 +44,7 @@ const LUMEN = join(import.meta.dirname, "../../core/test/fixtures/lumen/upstairs
 const NEXT = "Next: run npx upstairs status.";
 const PROPOSE_NEXT =
   "Next: run npx upstairs team show, then npx upstairs team accept with the agents you want.";
+const OFFER = copy.initFrom.offerWeek;
 const EXPIRED =
   "The code did not work. A code works once and lasts 7 days. Make a new one on your interview page, then run the command again.";
 const USED_UP =
@@ -156,9 +157,10 @@ describe("upstairs init --from", () => {
     expect(io.stdout).toContain(copy.init.wrote("upstairs/company.md"));
     expect(io.stdout).toContain(copy.init.wrote("upstairs/proposal/juno.md"));
     expect(io.stdout).toContain(copy.init.wrote("AGENTS.md"));
-    expect(io.stdout.slice(-2)).toEqual([
+    expect(io.stdout.slice(-3)).toEqual([
       copy.initFrom.proposed("juno", "Juno", "Growth and SEO"),
       PROPOSE_NEXT,
+      OFFER,
     ]);
     expect(io.stderr).toEqual([]);
   });
@@ -204,7 +206,7 @@ describe("upstairs init --from", () => {
     expect(await readFile(join(root, "AGENTS.md"), "utf8")).not.toContain("push to main");
     expect(await readFile(join(root, "upstairs/proposal/kai.md"), "utf8")).toContain("Kai");
     expect(io.stdout).toContain(copy.initFrom.proposed("kai", "Kai", "Growth and SEO"));
-    expect(io.stdout.at(-1)).toBe(PROPOSE_NEXT);
+    expect(io.stdout.slice(-2)).toEqual([PROPOSE_NEXT, OFFER]);
   });
 
   it("lets the founder accept a proposal from the bundle", async () => {
@@ -248,7 +250,7 @@ describe("upstairs init --from", () => {
     const io = makeIo(root);
     expect(await run(["init", "--from", await zipFile(await lumenZip())], io)).toBe(0);
     expect(existsSync(join(root, "upstairs/proposal"))).toBe(false);
-    expect(io.stdout.at(-1)).toBe(NEXT);
+    expect(io.stdout.slice(-2)).toEqual([NEXT, OFFER]);
   });
 
   it("sets up from a code", async () => {
@@ -269,7 +271,7 @@ describe("upstairs init --from", () => {
     expect(new Headers(init?.headers).has("authorization")).toBe(false);
     expect(await readFile(join(root, "upstairs/plan.md"), "utf8")).toBe(await lumen("plan.md"));
     expect(io.stdout[0]).toBe(copy.initFrom.fetching("buildupstairs.com"));
-    expect(io.stdout.at(-1)).toBe(PROPOSE_NEXT);
+    expect(io.stdout.slice(-2)).toEqual([PROPOSE_NEXT, OFFER]);
     // The code is the founder's secret: no printed line holds it.
     for (const line of [...io.stdout, ...io.stderr]) expect(line).not.toContain("abc123");
   });

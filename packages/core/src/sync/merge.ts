@@ -6,7 +6,14 @@ import { isConfirmed, renderDecisions, type Decision } from "../decisions.ts";
 import type { DeskCard } from "../desk.ts";
 import type { MemoryFile } from "../memory.ts";
 import type { ParkedIdea } from "../parked.ts";
-import { FILE_ONLY_ITEM_FIELDS, renderPlan, type Plan, type PlanItem, wireItem } from "../plan.ts";
+import {
+  FILE_ONLY_ITEM_FIELDS,
+  renderPlan,
+  type Plan,
+  type PlanItem,
+  wireItem,
+  wirePlan,
+} from "../plan.ts";
 import type { Run } from "../runs.ts";
 import {
   COMPANY_KEY,
@@ -94,6 +101,8 @@ export const NOTE = {
     "upstairs could not read your company.md, so your Desk's version is back in your files. Your file's text is below.",
   planWeek: (database: string, files: string): string =>
     `Your Desk holds the plan for the week of ${database}, a later week, so it replaces your files' plan for the week of ${files}. Your files' plan is below.`,
+  planWeekFiles: (files: string, database: string): string =>
+    `Your files hold the plan for the week of ${files}, a later week, so it is the plan now. Your Desk's plan for the week of ${database} changed since your last sync, and that change is not in the new week. Your Desk's plan is below.`,
 } as const;
 
 /**
@@ -629,8 +638,8 @@ function cardSpec(local: readonly DeskCard[], remote: RemoteState): Spec<DeskCar
 
 /**
  * The plan: the latest week is the current plan (call 233), so when the two
- * sides hold different weeks, the later week's plan comes whole. A file plan
- * of an older week that changed since the last sync goes to a note. In one
+ * sides hold different weeks, the later week's plan comes whole. A plan of the
+ * older week that changed since the last sync goes to a note, on either side. In one
  * week, the header and each item merge as records; the Desk's plan edits win
  * (spec 7.2), and a file edit the Desk did not touch stands.
  */
@@ -657,7 +666,20 @@ function mergeWeeks(
   const rw = remote?.week_start ?? "";
   if (local === undefined && remote === undefined) return { plan: undefined, renames: none };
   if (lw !== rw) {
-    if (lw > rw) return { plan: local, renames: none };
+    if (lw > rw) {
+      // The new week was made without what the Desk changed in the old one, so a note keeps it.
+      const seen = base?.plan === undefined ? undefined : wirePlan(base.plan);
+      if (remote !== undefined && !sameValue(seen, wirePlan(remote))) {
+        ctx.notes.push({
+          record: recordKey.plan(rw),
+          won: "files",
+          message: NOTE.planWeekFiles(lw, rw),
+          // A browser sends CRLF, and the notes file holds LF alone.
+          lost: renderPlan(remote).replace(/\r\n/g, "\n"),
+        });
+      }
+      return { plan: local, renames: none };
+    }
     const unchanged = base?.plan !== undefined && sameValue(base.plan, local);
     if (local !== undefined && !unchanged) {
       ctx.notes.push({

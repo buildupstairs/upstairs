@@ -6,6 +6,7 @@ import { isSlug } from "../../document.ts";
 import { FOLDER } from "../../folder.ts";
 import { isRealDate } from "../../log.ts";
 import type { Plan } from "../../plan.ts";
+import { questionOf, type QuestionCard } from "../../question.ts";
 import { decisionStatus, type DecisionStatus } from "../../reported.ts";
 import type { Issue } from "../../result.ts";
 import { ToolFailure, type ToolName } from "../frame.ts";
@@ -157,20 +158,28 @@ export function writtenSource(
  * A decision as the read tools give it. `status` says whether it applies: a
  * confirmed one always beats a reported one (decision 791). The origin is the
  * one its log entry holds; `confirmed: "founder"` is there exactly when the
- * entry has it (principle 7).
+ * entry has it (principle 7). `question` is there for a choice on a card: the
+ * card's title, which the text answers (`questionOf`).
  */
 export type DecisionItem = Pick<Decision, "id" | "date" | "origin" | "confirmed" | "text"> & {
   status: DecisionStatus;
+  question?: string;
 };
 
 /** The fields of a decision the read tools give, `confirmed` only when the log has it. */
-export function decisionItem(d: Decision): DecisionItem {
+export function decisionItem(
+  d: Decision,
+  desk: readonly QuestionCard[],
+  decisions: readonly Decision[],
+): DecisionItem {
+  const question = questionOf(d, desk, decisions);
   return {
     id: d.id,
     date: d.date,
     origin: d.origin,
     status: decisionStatus(d),
     ...(d.confirmed === undefined ? {} : { confirmed: d.confirmed }),
+    ...(question === undefined ? {} : { question }),
     text: d.text,
   };
 }
@@ -186,8 +195,14 @@ export function inForceOrder(decisions: readonly Decision[]): Decision[] {
 }
 
 /** The first `count` decisions in the order they apply, as the read tools give them. */
-export function decisionItems(decisions: readonly Decision[], count: number): DecisionItem[] {
-  return inForceOrder(decisions).slice(0, count).map(decisionItem);
+export function decisionItems(
+  decisions: readonly Decision[],
+  desk: readonly QuestionCard[],
+  count: number,
+): DecisionItem[] {
+  return inForceOrder(decisions)
+    .slice(0, count)
+    .map((d) => decisionItem(d, desk, decisions));
 }
 
 /**

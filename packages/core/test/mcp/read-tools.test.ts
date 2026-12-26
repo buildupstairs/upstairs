@@ -15,6 +15,7 @@ import { getAgentBrief } from "../../src/mcp/tools/get-agent-brief.ts";
 import { getCard } from "../../src/mcp/tools/get-card.ts";
 import { getCompanyContext } from "../../src/mcp/tools/get-company-context.ts";
 import { searchMemory } from "../../src/mcp/tools/search-memory.ts";
+import { LANDING_ANSWERS, LANDING_CARD, landingDecision } from "./landing-card.ts";
 import { lumenFolder, lumenState, removeLumenFolders, testContext } from "./helpers.ts";
 
 // The texts are copied here on purpose: a change to one shows in two places.
@@ -152,6 +153,80 @@ describe("the read tools", () => {
       expect(byId.get("D1"), tool).toMatchObject({ origin: "founder" });
       expect(Object.hasOwn(byId.get("D1") as object, "confirmed"), tool).toBe(false);
     }
+  });
+});
+
+describe("a decision chosen on a card", () => {
+  const [ship = ""] = LANDING_ANSWERS;
+  const over = { desk: [LANDING_CARD], decisions: [landingDecision(ship)] };
+  const given = {
+    date: "2026-11-10",
+    origin: "founder",
+    status: "confirmed",
+    question: LANDING_CARD.title,
+    text: ship,
+  };
+
+  it("has its question beside its text in every read tool", async () => {
+    const D = { id: "D1", ...given };
+    expect((await ok(getCompanyContext, {}, memory(over))).decisions).toEqual([D]);
+    expect((await ok(getCard, { card: "P03" }, memory(over))).decisions).toEqual([D]);
+    expect((await ok(searchMemory, { query: "Thursday" }, memory(over))).items).toEqual([
+      { kind: "decision", ref: "D1", ...given },
+    ]);
+  });
+
+  it("has no question once the card is open again, and is still found by its own words", async () => {
+    const open = { ...over, desk: [{ ...LANDING_CARD, status: "open" as const }] };
+    const { question: _, ...rest } = given;
+    expect((await ok(getCompanyContext, {}, memory(open))).decisions).toEqual([
+      { id: "D1", ...rest },
+    ]);
+    expect((await ok(searchMemory, { query: "Thursday" }, memory(open))).items).toEqual([
+      { kind: "decision", ref: "D1", ...rest },
+    ]);
+  });
+
+  it("never pushes out a decision whose own words match as well (the review's case)", async () => {
+    const cards = Array.from({ length: 8 }, (_, i) => ({ ...LANDING_CARD, code: `P1${i}` }));
+    const asked = cards.map((c, i) =>
+      landingDecision("Fix old files first: Claude Code handles empty rows. It ships next week.", {
+        id: `D${i + 2}`,
+        date: "2026-11-11",
+        source: `upstairs desk ${c.code}`,
+      }),
+    );
+    const own = landingDecision("The payments import stays free.", { source: "upstairs desk D9" });
+    const found = await ok(
+      searchMemory,
+      { query: "payments import" },
+      memory({ desk: cards, decisions: [own, ...asked] }),
+    );
+    const refs = (found.items as { ref: string }[]).map((item) => item.ref);
+    expect(refs).toHaveLength(8);
+    expect(refs).toContain("D1");
+  });
+
+  it("is still found when desk.md does not read", async () => {
+    const root = await lumenFolder(over);
+    await writeFile(join(root, "upstairs/desk.md"), "# Desk\n\nbroken\n");
+    const { question: _, ...rest } = given;
+    const ctx = testContext(new FolderStore(root));
+    expect((await ok(searchMemory, { query: "Thursday" }, ctx)).items).toEqual([
+      { kind: "decision", ref: "D1", ...rest },
+    ]);
+  });
+
+  it("is read without a change to decisions.md or desk.md", async () => {
+    const root = await lumenFolder(over);
+    const files = ["decisions.md", "desk.md"].map((name) => join(root, "upstairs", name));
+    const bytes = () => Promise.all(files.map((path) => readFile(path)));
+    const before = await bytes();
+    const ctx = testContext(new FolderStore(root));
+    await ok(getCompanyContext, {}, ctx);
+    await ok(getCard, { card: "P03" }, ctx);
+    await ok(searchMemory, { query: "payments" }, ctx);
+    expect(await bytes()).toEqual(before);
   });
 });
 

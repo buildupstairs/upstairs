@@ -92,6 +92,23 @@ export async function syncFiles(
 }
 
 /**
+ * syncFiles for a caller that goes on without a Desk once sync is not open for the account (an
+ * ended plan): `not_open` then, with every line printed but that one, which the caller words.
+ */
+export async function syncFilesIfOpen(
+  root: string,
+  io: Io,
+  failed: (reason: string) => string,
+): Promise<"done" | "not_open" | "failed"> {
+  const lines: string[] = [];
+  const end = await syncQuietly(root, { ...io, err: (line) => lines.push(line) }, failed);
+  const own = end === "not_open" ? failed(copy.sync.notOpen) : undefined;
+  for (const line of lines) if (line !== own) io.err(line);
+  if (end === "not_open") return "not_open";
+  return end === "done" || end === "stale_files" ? "done" : "failed";
+}
+
+/**
  * syncOnce's work: `stale_files` when the sync went through but the generated files did not.
  * `filesOld` updates them even when this sync changed nothing, after such a failure.
  */
@@ -100,14 +117,14 @@ async function syncQuietly(
   io: Io,
   failed: (reason: string) => string,
   filesOld = false,
-): Promise<"done" | "stale_files" | "failed" | "too_many"> {
+): Promise<"done" | "stale_files" | "failed" | "too_many" | "not_open"> {
   try {
     const outcome = await syncProject(root, io, { auto: true });
     const line = reason(outcome);
     if (line !== undefined) {
       io.err(failed(line));
       const last = outcome.kind === "partial" ? outcome.failure : outcome;
-      return last.kind === "too_many" ? "too_many" : "failed";
+      return last.kind === "too_many" || last.kind === "not_open" ? last.kind : "failed";
     }
     if (outcome.kind !== "synced") return "done";
     if (outcome.notes > 0) io.err(copy.sync.conflicted(outcome.notes));

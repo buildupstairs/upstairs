@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseAgent, renderAgent, type Agent } from "./agent.ts";
 import { boundIssues } from "./bounds.ts";
@@ -26,6 +26,9 @@ export type CompanyFolder = {
 };
 
 export const FOLDER = "upstairs";
+
+/** The folder inside `upstairs/` with the plans of past weeks, `<Monday>.md` each. Local: no sync. */
+export const WEEKS_FOLDER = "weeks";
 
 /** The write lock inside `upstairs/`. A store holds it while it changes one file. */
 export const LOCK_FILE = ".upstairs-lock";
@@ -158,6 +161,32 @@ export async function loadFolder(
   return { folder, issues };
 }
 
+/** What stands at `upstairs/weeks`, never followed when it is a link. */
+async function weeksKind(root: string): Promise<"absent" | "folder" | "other"> {
+  try {
+    const found = await lstat(join(root, FOLDER, WEEKS_FOLDER));
+    return found.isDirectory() ? "folder" : "other";
+  } catch (error) {
+    if (isNotFound(error)) return "absent";
+    throw error;
+  }
+}
+
+/**
+ * The ids of the plan items in the kept weeks (`upstairs week new`). A file there that is no plan
+ * is the founder's own and says nothing about an item; without the folder there are none.
+ */
+export async function keptItemIds(root: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  if ((await weeksKind(root)) !== "folder") return ids;
+  for (const name of await markdownNames(root, `${FOLDER}/${WEEKS_FOLDER}`)) {
+    const path = `${FOLDER}/${WEEKS_FOLDER}/${name}`;
+    const plan = parsePlan((await readOptional(root, path)) ?? "", path);
+    if (plan.ok) for (const item of plan.value.items) ids.add(item.id);
+  }
+  return ids;
+}
+
 /**
  * The issues of `upstairs/`: the files that do not load, the plan items and
  * open cards that name what is not there, the fields over the database's bounds
@@ -166,6 +195,12 @@ export async function loadFolder(
 export async function validateFolder(root: string): Promise<Issue[]> {
   const { folder, issues } = await loadFolder(root);
   const found = [...issues];
+  if ((await weeksKind(root)) === "other") {
+    found.push({
+      path: `${FOLDER}/${WEEKS_FOLDER}`,
+      message: "must be a folder, not a file or a link",
+    });
+  }
   if (folder.plan && folder.agents) {
     const slugs = new Set(folder.agents.map((a) => a.slug));
     for (const item of folder.plan.items) {
@@ -179,15 +214,18 @@ export async function validateFolder(root: string): Promise<Issue[]> {
   }
   if (folder.plan && folder.desk) {
     const ids = new Set(folder.plan.items.map((i) => i.id));
-    for (const card of folder.desk) {
-      // A closed card is history: its item stayed in the week it was done in.
-      if (card.status !== "open") continue;
-      if (card.plan_item !== undefined && !ids.has(card.plan_item)) {
-        found.push({
-          path: `${FOLDER}/desk.md`,
-          message: `${card.code}: plan item ${card.plan_item} is not in plan.md`,
-        });
-      }
+    // A closed card is history: its item stayed in the week it was done in. An open card's item
+    // may have stayed there too, done before its card was answered.
+    const missing = folder.desk.filter(
+      (c) => c.status === "open" && c.plan_item !== undefined && !ids.has(c.plan_item),
+    );
+    const kept = missing.length === 0 ? ids : await keptItemIds(root);
+    for (const { code, plan_item } of missing) {
+      if (plan_item === undefined || kept.has(plan_item)) continue;
+      found.push({
+        path: `${FOLDER}/desk.md`,
+        message: `${code}: plan item ${plan_item} is not in plan.md`,
+      });
     }
   }
   found.push(...boundIssues(folder));

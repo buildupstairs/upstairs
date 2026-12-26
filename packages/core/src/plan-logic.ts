@@ -43,17 +43,25 @@ export function isPlanCurrent(plan: Plan, today: Date): boolean {
   return plan.week_start === weekStart(today);
 }
 
-export function nextItemId(plan: Plan): string {
+/**
+ * The next free number of the plan. `taken` are ids that count too although the plan does not
+ * hold them: an item left in an old week whose number a card or a run still names.
+ */
+export function nextItemId(plan: Plan, taken: Iterable<string> = []): string {
   let max = 0;
-  for (const item of plan.items) {
-    const n = Number(item.id.slice(1));
+  for (const id of [...plan.items.map((item) => item.id), ...taken]) {
+    const n = Number(id.slice(1));
     if (Number.isInteger(n) && n > max) max = n;
   }
   return `P${max + 1}`;
 }
 
-export function addItem(plan: Plan, item: { text: string; agent?: string }): Plan {
-  const added: PlanItem = { id: nextItemId(plan), text: item.text, done: false };
+export function addItem(
+  plan: Plan,
+  item: { text: string; agent?: string },
+  taken: Iterable<string> = [],
+): Plan {
+  const added: PlanItem = { id: nextItemId(plan, taken), text: item.text, done: false };
   if (item.agent !== undefined) added.agent = item.agent;
   return { ...plan, items: [...plan.items.map((i) => ({ ...i })), added] };
 }

@@ -1,13 +1,17 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm, rmdir } from "node:fs/promises";
+import { isUtf8 } from "node:buffer";
 import { join, resolve } from "node:path";
 import {
   BASE_FILE,
   DecisionSchema,
   DeskSchema,
   FOLDER,
+  keptItemIds,
   ParkedSchema,
   parseBaseCopy,
+  parseDesk,
   PlanItemSchema,
+  WEEKS_FOLDER,
   WeekStartSchema,
   writeFolderFile,
   type Issue,
@@ -20,7 +24,7 @@ import { ignoreSyncState } from "./commands/setup.ts";
 import { copy } from "./copy.ts";
 import type { Io } from "./io.ts";
 import { findRoot } from "./root.ts";
-import { kindOf } from "./skills.ts";
+import { hasCode, kindOf } from "./skills.ts";
 import {
   readStateFile,
   removeStateFile,
@@ -32,8 +36,8 @@ import { syncAfterWrite, syncsAfterWrite } from "./sync/after-write.ts";
 import { PENDING_FILE } from "./sync/pending.ts";
 import { oneLine } from "./text.ts";
 
-// What the CLI's write commands share: `upstairs desk` and `upstairs parked` (call 363, decision
-// 208) all of it, `upstairs team` the lock: the project root,
+// What the CLI's write commands share: `upstairs desk`, `upstairs parked` (call 363, decision
+// 208) and `upstairs week new` all of it, `upstairs team` the lock: the project root,
 // one write under the folder's lock, and the one-entry undo journal in `.upstairs/`. A write
 // takes the FolderStore lock that `upstairs mcp` and sync take, reads its files under it, and
 // right before it writes reads them once more: a file someone changed without the lock (a hand
@@ -49,7 +53,7 @@ export type LogTexts = Readonly<Record<LogName, string | undefined>>;
 /** How long a command waits for the lock: longer than a sync of `upstairs mcp` holds it (call 377). */
 const LOCK_WAIT_MS = 12_000;
 
-/** The undo journal (call 363): the last change of `upstairs desk`, `parked`, `decide` or `done`. */
+/** The undo journal (call 363): the last change of `desk`, `parked`, `decide`, `done` or `week new`. */
 export const UNDO_FILE = "undo.json";
 
 /**
@@ -85,6 +89,19 @@ const JournalChange = z.discriminatedUnion("kind", [
     .strict(),
   // The same through the Desk: the event its undo names.
   z.object({ kind: z.literal("settled_desk"), event: z.uuid(), decision: DecisionSchema }).strict(),
+  // `upstairs week new`: plan.md's whole text as it was and as the new week, so the undo gives
+  // back every byte; the parked ideas that went in; and whether the step made the week file.
+  z
+    .object({
+      kind: z.literal("week"),
+      from: WeekStartSchema,
+      to: WeekStartSchema,
+      before: z.string(),
+      after: z.string(),
+      kept: z.boolean(),
+      ideas: z.array(z.object({ before: ParkedSchema, after: ParkedSchema }).strict()),
+    })
+    .strict(),
 ]);
 export type JournalChange = z.output<typeof JournalChange>;
 
@@ -144,8 +161,11 @@ class NotAFile extends Error {
   }
 }
 
+/** Files the commands here read and never edit: the runs, and the plan of a past week. */
+type ReadOnlyName = "runs.md" | `${typeof WEEKS_FOLDER}/${string}.md`;
+
 /** A log's text, `undefined` when it is absent. */
-async function readLog(root: string, name: LogName): Promise<string | undefined> {
+async function readLog(root: string, name: LogName | ReadOnlyName): Promise<string | undefined> {
   const path = join(root, FOLDER, name);
   const kind = await kindOf(path);
   if (kind === "absent") return undefined;
@@ -160,7 +180,7 @@ async function readLog(root: string, name: LogName): Promise<string | undefined>
 export async function readLogOnce(
   root: string,
   io: Io,
-  name: LogName,
+  name: LogName | ReadOnlyName,
 ): Promise<string | undefined | number> {
   try {
     return await readLog(root, name);
@@ -169,6 +189,21 @@ export async function readLogOnce(
     io.err(copy.issue(error.path, copy.team.notAFile));
     return 1;
   }
+}
+
+/** Whether a log that is there is UTF-8, so that its text written again is the same bytes. */
+export async function isUtf8Log(root: string, name: LogName): Promise<boolean> {
+  return isUtf8(await readFile(join(root, FOLDER, name)));
+}
+
+/**
+ * The plan item ids a new item must not get besides the plan's own: those of the kept weeks, and
+ * those the cards name, since a second device has the cards and not the week files.
+ */
+export async function takenItemIds(root: string, deskText: string | undefined): Promise<string[]> {
+  const desk = logValue(deskText, "desk.md", parseDesk, []);
+  const cards = desk.ok ? desk.value.flatMap((c) => c.plan_item ?? []) : [];
+  return [...(await keptItemIds(root)), ...cards];
 }
 
 async function readLogs(root: string): Promise<LogTexts> {
@@ -196,6 +231,47 @@ export async function reachedDesk(root: string, id: string): Promise<boolean> {
 }
 
 /**
+ * Whether the plan of the week `week`, or of a later one, may be on the Desk already, as
+ * `reachedDesk` asks it of a decision. The Desk never goes back to an older week, and the next
+ * sync would bring the newer plan back into plan.md (call 233), so an undo leaves it.
+ */
+export async function weekReachedDesk(root: string, week: string): Promise<boolean> {
+  if ((await readStateFile(root, PENDING_FILE)) !== undefined) return true;
+  const text = await readStateFile(root, BASE_FILE);
+  if (text === undefined || text === "not_a_file") return false;
+  const base = parseBaseCopy(text);
+  return base.ok && (base.value.state.plan?.week_start ?? "") >= week;
+}
+
+/** Where the plan of a past week is kept, from the project root: upstairs/weeks/2026-12-21.md. */
+export const weekPath = (week: string): string => `${FOLDER}/${WEEKS_FOLDER}/${week}.md`;
+
+/** The kept file of a week against the plan text it should hold. */
+export type KeptWeek = "absent" | "same" | "differs" | { notAFile: string };
+
+/** Looks at a week's kept file, never through a link, neither its own nor its folder's. */
+export async function keptWeek(root: string, week: string, text: string): Promise<KeptWeek> {
+  const folder = await kindOf(join(root, FOLDER, WEEKS_FOLDER));
+  if (folder === "absent") return "absent";
+  if (folder !== "dir") return { notAFile: `${FOLDER}/${WEEKS_FOLDER}` };
+  const path = join(root, weekPath(week));
+  const kind = await kindOf(path);
+  if (kind === "absent") return "absent";
+  if (kind !== "file") return { notAFile: weekPath(week) };
+  return (await readFile(path, "utf8")) === text ? "same" : "differs";
+}
+
+/** Takes a week's kept file away, and the folder with it when that is empty now. */
+async function removeKeptWeek(root: string, week: string): Promise<void> {
+  await rm(join(root, weekPath(week)), { force: true });
+  try {
+    await rmdir(join(root, FOLDER, WEEKS_FOLDER));
+  } catch (error) {
+    if (!hasCode(error, "ENOTEMPTY", "EEXIST", "ENOENT")) throw error;
+  }
+}
+
+/**
  * Runs `work` while this process holds the folder's lock, the one `upstairs mcp`'s tools and
  * sync take, waiting up to LOCK_WAIT_MS for it. A lock that stays taken throws `busy`.
  */
@@ -216,6 +292,11 @@ export type Work =
       kind: "write";
       /** The files in the order they are written: a decision or a plan item before its card or idea. */
       writes: [LogName, string][];
+      /**
+       * The kept file of a past week: `keep` makes it before the logs are written, so a stop
+       * between the two loses no plan; `remove` takes it away after them.
+       */
+      weekFile?: { act: "keep" | "remove"; week: string; text: string };
       /** The journal of this change, or `drop` for an undo, which leaves nothing to undo. */
       journal: Journal | "drop";
       /** The lines that say what changed. */
@@ -284,9 +365,20 @@ export async function editLogs(
           throw new StoreError("busy", copy.busy, `${FOLDER}/${name}`);
         }
       }
+      const { weekFile } = decided;
+      if (weekFile !== undefined) {
+        const now = await keptWeek(root, weekFile.week, weekFile.text);
+        if (now !== (weekFile.act === "keep" ? "absent" : "same")) {
+          throw new StoreError("busy", copy.busy, weekPath(weekFile.week));
+        }
+      }
       // Before the first write: a failure here still means nothing changed.
       await removeStateFile(root, UNDO_FILE);
+      if (weekFile?.act === "keep") {
+        await writeFolderFile(root, `${WEEKS_FOLDER}/${weekFile.week}.md`, weekFile.text);
+      }
       for (const [name, text] of decided.writes) await writeFolderFile(root, name, text);
+      if (weekFile?.act === "remove") await removeKeptWeek(root, weekFile.week);
       if (decided.journal !== "drop") {
         try {
           await saveJournal(root, decided.journal);

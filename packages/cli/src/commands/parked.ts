@@ -18,6 +18,7 @@ import {
   refused,
   rendered,
   stamp,
+  takenItemIds,
   withIssues,
   type LogTexts,
   type Work,
@@ -37,7 +38,7 @@ type Parsed = { sub: "list" } | { sub: "help" } | { sub: Sub; id: string };
 
 const ID = /^I[1-9][0-9]*$/;
 /** A plan item's text holds at most this many characters (code points), as the Desk cuts it. */
-const ITEM_MAX = 10_000;
+export const ITEM_MAX = 10_000;
 
 function usage(io: Io, message: string): number {
   io.err(message);
@@ -68,7 +69,7 @@ function parseArgs(args: string[], io: Io): Parsed | number {
 }
 
 /** Oldest first: the day the idea was parked, then its number. */
-function oldestFirst(a: ParkedIdea, b: ParkedIdea): number {
+export function oldestFirst(a: ParkedIdea, b: ParkedIdea): number {
   if (a.date !== b.date) return a.date < b.date ? -1 : 1;
   return Number(a.id.slice(1)) - Number(b.id.slice(1));
 }
@@ -122,11 +123,11 @@ async function keep(root: string, io: Io, id: string): Promise<number> {
   return 0;
 }
 
-const ideasText = (ideas: ParkedIdea[]): string =>
+export const ideasText = (ideas: ParkedIdea[]): string =>
   rendered(ideas, "parked.md", renderParked, parseParked);
 
 /** The ideas with `idea` in the place of the idea with its id. */
-function replaced(ideas: ParkedIdea[], idea: ParkedIdea): ParkedIdea[] {
+export function replaced(ideas: ParkedIdea[], idea: ParkedIdea): ParkedIdea[] {
   return ideas.map((i) => (i.id === idea.id ? idea : i));
 }
 
@@ -158,7 +159,7 @@ const drop =
  * The plan item's text, as the Desk's `review_parked_idea` makes it: the idea's text on one
  * line, trimmed and cut to ITEM_MAX characters, or its reason when the text is empty.
  */
-function itemText(idea: ParkedIdea): string {
+export function itemText(idea: ParkedIdea): string {
   const text = Array.from(idea.text.replace(/\s+/g, " ").trim()).slice(0, ITEM_MAX).join("");
   return text === "" ? idea.reason : text;
 }
@@ -169,8 +170,8 @@ function itemText(idea: ParkedIdea): string {
  * is refused. The plan item is written first, so the idea never closes without it.
  */
 const plan =
-  (id: string, io: Io) =>
-  (texts: LogTexts): Work => {
+  (root: string, id: string, io: Io) =>
+  async (texts: LogTexts): Promise<Work> => {
     const p = copy.parked;
     const open = found(texts, id);
     if (!("idea" in open)) return open;
@@ -182,10 +183,14 @@ const plan =
       return refused(p.oldWeek(current.value.week_start, id));
     }
     const before = open.idea;
-    const next = addItem(current.value, {
-      text: itemText(before),
-      ...(before.agent === undefined ? {} : { agent: before.agent }),
-    });
+    const next = addItem(
+      current.value,
+      {
+        text: itemText(before),
+        ...(before.agent === undefined ? {} : { agent: before.agent }),
+      },
+      await takenItemIds(root, texts["desk.md"]),
+    );
     const added: PlanItem | undefined = next.items.at(-1);
     if (added === undefined) throw new Error("addItem added nothing");
     const after: ParkedIdea = { ...before, status: "done" };
@@ -229,6 +234,6 @@ export async function parked(args: string[], io: Io): Promise<number> {
     case "drop":
       return editLogs(root, io, drop(parsed.id, io));
     case "plan":
-      return editLogs(root, io, plan(parsed.id, io));
+      return editLogs(root, io, plan(root, parsed.id, io));
   }
 }

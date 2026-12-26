@@ -22,3 +22,29 @@ const CLIENT_NAMES: ReadonlyMap<string, SyncTool> = new Map([
 export function syncToolOf(clientName: string): SyncTool {
   return CLIENT_NAMES.get(clientName) ?? "other";
 }
+
+export type ToolNames = Readonly<Record<Exclude<SyncTool, "other">, string>>;
+
+/** One client's name as the founder knows the tool: its own word from the fixed list counts too. */
+function clientLabel(client: string, names: ToolNames): string {
+  const tool = SYNC_TOOLS.find((t) => t === client) ?? syncToolOf(client);
+  return tool === "other" ? client : names[tool];
+}
+
+/**
+ * Who a source says it was, as the founder knows the tool: "claude-code" reads "Claude Code", and
+ * "Claude Code (claude-code)" too. An agent before it and a source after it stay, and so does a
+ * client's name that is not its label's own: provenance hides nothing (principle 7). The Desk and
+ * `upstairs week` both read it here, each with the names from its own copy file.
+ */
+export function toolNameOf(source: string, names: ToolNames): string {
+  const parts = /^((?:[a-z0-9-]+ via )?)([^,]+)(.*)$/su.exec(source);
+  if (parts === null) return source;
+  const [, agent = "", client = "", rest = ""] = parts;
+  const labelled = /^(.+) \((.+)\)$/u.exec(client);
+  const named =
+    labelled?.[1] !== undefined && clientLabel(labelled[2] ?? "", names) === labelled[1]
+      ? labelled[1]
+      : clientLabel(client, names);
+  return `${agent}${named}${rest}`;
+}

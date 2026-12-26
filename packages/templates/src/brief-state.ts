@@ -1,4 +1,12 @@
-import { COMPANY_TOPICS, type CompanyTopic, floorName } from "@upstairs/core";
+import {
+  answered,
+  BOUNDS,
+  COMPANY_TOPICS,
+  type CompanyTopic,
+  floorName,
+  questionOf,
+  searchedText,
+} from "@upstairs/core";
 import {
   type AgentBriefSections,
   type CompanyState,
@@ -66,23 +74,56 @@ export type FactCandidate = {
   topic: string;
   kind: "fact" | "decision";
   seq: number;
+  /** Only on a decision chosen on a card: the question it answers (`questionOf`). */
+  question?: string;
 };
 
-/** At most 12 lines by search_memory's order: score, then newest, then latest in its file. */
+/**
+ * At most 12 lines by search_memory's order: score, then the score of the line's own words
+ * without its question, then newest, then latest in its file.
+ */
 export function searchFacts(query: string, candidates: FactCandidate[]): DatedLine[] {
   return candidates
-    .map((c) => ({
-      c,
-      score: matchScore(query, { kind: c.kind, topic: c.topic, text: c.line.text }),
-    }))
+    .map((c) => {
+      const scoreOf = (text: string): number =>
+        matchScore(query, { kind: c.kind, topic: c.topic, text });
+      return {
+        c,
+        score: scoreOf(searchedText(c.question, c.line.text)),
+        own: scoreOf(c.line.text),
+      };
+    })
     .filter((entry) => entry.score > 0)
     .sort((a, b) => {
       if (a.score !== b.score) return b.score - a.score;
+      if (a.own !== b.own) return b.own - a.own;
       if (a.c.line.date !== b.c.line.date) return a.c.line.date < b.c.line.date ? 1 : -1;
       return b.c.seq - a.c.seq;
     })
     .slice(0, MAX_FACTS)
     .map((entry) => entry.c.line);
+}
+
+/**
+ * The brief input with the question before each fact that answers one, by the fact's source. The
+ * builder is frozen (the signed Q eval hashes it), so the two are joined before it. Its bounds
+ * stay the answers': a question goes in, the best match first, only while no line gets longer
+ * than the builder takes and no fact leaves the section for it.
+ */
+export function withQuestions(
+  input: BriefInput,
+  questions: ReadonlyMap<string, string>,
+): BriefInput {
+  let out = input;
+  input.facts.forEach((fact, at) => {
+    const question = fact.source === undefined ? undefined : questions.get(fact.source);
+    if (question === undefined) return;
+    const text = answered(question, fact.text);
+    if (text.length > BOUNDS.line) return;
+    const next = { ...out, facts: out.facts.with(at, { ...fact, text }) };
+    if (!buildBrief(next).cut.includes("Relevant facts")) out = next;
+  });
+  return out;
 }
 
 /** The brief input of the agent `agentSlug` from a company's state, or null without one. */
@@ -117,14 +158,18 @@ export function briefInputFromState(
     }
     lines.forEach((line, seq) => candidates.push({ line, topic: file.slug, kind: "fact", seq }));
   }
+  const questions = new Map<string, string>();
   for (const d of state.decisions ?? []) {
     if (!isOrigin(d.origin)) continue;
     const number = Number(d.id.slice(1));
+    const question = questionOf(d, state.desk ?? [], state.decisions ?? []);
+    if (question !== undefined) questions.set(d.id, question);
     candidates.push({
       line: { text: d.text, origin: d.origin, date: d.date, source: d.id },
       topic: "",
       kind: "decision",
       seq: number,
+      ...(question === undefined ? {} : { question }),
     });
   }
 
@@ -148,7 +193,7 @@ export function briefInputFromState(
   const mine = reviews.filter((c) => c.agent === agent.slug).slice(0, MAX_MINE);
   const team = reviews.filter((c) => c.agent !== agent.slug && c.date >= since).slice(0, MAX_TEAM);
 
-  return {
+  const input: BriefInput = {
     company: {
       name: company.name,
       offer: company.offer,
@@ -176,6 +221,7 @@ export function briefInputFromState(
     founderNote: null,
     disagreements: [],
   };
+  return withQuestions(input, questions);
 }
 
 const SECTION_HEADS: ReadonlyMap<string, string> = new Map(

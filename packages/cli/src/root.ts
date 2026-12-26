@@ -64,3 +64,11 @@ export async function findRoot(start: string): Promise<string | undefined> {
   }
   return git === undefined ? undefined : dirs[git];
 }
+
+/** Whether `root` is a git project or lies in one. */
+export async function inGit(root: string): Promise<boolean> {
+  for (const dir of ancestors(resolve(root))) {
+    if ((await kind(join(dir, ".git"))) !== undefined) return true;
+  }
+  return false;
+}

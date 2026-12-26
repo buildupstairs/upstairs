@@ -74,7 +74,7 @@ export const getCompanyContext = defineTool({
         room,
         goal,
       })),
-      decisions: decisionItems(state.decisions, DECISIONS),
+      decisions: decisionItems(state.decisions, state.desk, DECISIONS),
       desk: openCards(state.desk),
       parked_open: state.parked.filter((idea) => idea.status === "open").length,
       memory: state.memory.map(({ slug, title, updated }) => ({ topic: slug, title, updated })),

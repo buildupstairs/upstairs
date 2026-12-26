@@ -14,3 +14,18 @@ const NOT_ON_ONE_LINE = /[\s\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069
 export function oneLine(text: string): string {
   return text.replace(INVISIBLE, "").replace(NOT_ON_ONE_LINE, " ").trim();
 }
+
+// An OSC sequence (ESC ] to BEL or ST), such as a window title, and a CSI sequence (ESC [).
+const OSC = /\u001b\][^\u0007\u001b]*(\u0007|\u001b\\)?/gu;
+const CSI = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
+
+/**
+ * Text from a repository or a keyboard on one line, safe to print. As `oneLine`, and whole
+ * escape sequences go, with the text they carry, as do all other format characters.
+ */
+export function cleanLine(text: string): string {
+  return oneLine(text.replace(OSC, "").replace(CSI, ""))
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}

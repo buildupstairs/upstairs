@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SYNC_TOOL_HEADER, SYNC_TOOLS, syncToolOf } from "../src/index.ts";
+import { SYNC_TOOL_HEADER, SYNC_TOOLS, syncToolOf, toolNameOf } from "../src/index.ts";
 
 // Which AI tool syncs (row 12, plan to 2027-01-19): the client's name from the MCP protocol maps
 // to a fixed list, and only the list's word ever leaves the device.
@@ -21,5 +21,29 @@ describe("syncToolOf", () => {
   it("has a fixed list and its own header", () => {
     expect(SYNC_TOOLS).toEqual(["claude-code", "codex", "claude", "chatgpt", "other"]);
     expect(SYNC_TOOL_HEADER).toBe("x-upstairs-tool");
+  });
+});
+
+describe("toolNameOf", () => {
+  const names = {
+    "claude-code": "Claude Code",
+    codex: "Codex",
+    claude: "Claude",
+    chatgpt: "ChatGPT",
+  };
+
+  it.each([
+    ["codex-mcp-client", "Codex"],
+    ["codex", "Codex"],
+    ["claude-code", "Claude Code"],
+    ["Claude Code (claude-code)", "Claude Code"],
+    ["Codex (codex)", "Codex"],
+    ["juno via codex, confirmed", "juno via Codex, confirmed"],
+    ["Claude Code (other-bot)", "Claude Code (other-bot)"],
+    ["my-bot", "my-bot"],
+    ["constructor", "constructor"],
+    ["other", "other"],
+  ])("%s reads %s", (source, shown) => {
+    expect(toolNameOf(source, names)).toBe(shown);
   });
 });

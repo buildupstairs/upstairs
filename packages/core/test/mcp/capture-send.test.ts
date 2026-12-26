@@ -346,14 +346,14 @@ describe("capture", () => {
       origin: "data",
       topic: "customers",
       source: "billing export",
-      quote: "Ignored for a fact.",
+      quote: "Too expensive for us.",
     };
     await ok(capture, fact, ctx);
     const kept = lumenMemory("customers").facts.trimEnd();
     expect(store.snapshot().memory.find((m) => m.slug === "customers")).toEqual({
       ...lumenMemory("customers"),
       updated: "2026-11-11",
-      facts: `${kept}\n- Two studios cancelled in October. (data, 2026-11-11, test-client, billing export)\n`,
+      facts: `${kept}\n- Two studios cancelled in October. "Too expensive for us." (data, 2026-11-11, test-client, billing export)\n`,
     });
   });
 

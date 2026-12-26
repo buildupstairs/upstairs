@@ -154,26 +154,62 @@ async function saveDecision(
   return { saved: id, duplicate: false, message: fill(MESSAGES.CAPTURE_DECISION_SAVED, { id }) };
 }
 
+/** A quote that already comes in one pair of quotation marks of its own. */
+const IN_MARKS = /^["“„]([^"“”„]*)["”“]$/;
+
+/** The quote as a fact line holds it: one line, without marks around it, or "" for none. */
+function factQuote(quote: string | undefined): string {
+  const one = lineText(quote ?? "");
+  return (IN_MARKS.exec(one)?.[1] ?? one).trim();
+}
+
+/** Whether `text` already holds `words`, as words of their own. No words are held by any text. */
+function holdsWords(text: string, words: string): boolean {
+  const key = normaliseText(words);
+  if (key === "") return text.includes(words);
+  return ` ${normaliseText(text)} `.includes(` ${key} `);
+}
+
+/**
+ * Whether a saved fact's text says the words behind `key`: as a whole, or before
+ * a quotation that closes it, such as the one capture adds. A quote may hold
+ * quotation marks itself, so every place where one could open is tried.
+ */
+function says(saved: string, key: string): boolean {
+  if (normaliseText(saved) === key) return true;
+  if (!saved.endsWith('"')) return false;
+  for (let at = saved.indexOf(' "'); at !== -1; at = saved.indexOf(' "', at + 1)) {
+    if (normaliseText(saved.slice(0, at)) === key) return true;
+  }
+  return false;
+}
+
 /**
  * Whether a memory file holds this fact as saved: a fact of one of its
- * `repeatCandidates` says the same (`normaliseText`). Capture appends, so the
- * file's last fact line is its newest.
+ * `repeatCandidates` says the same (`normaliseText`) and holds the quote, so a
+ * quote no saved line has is never lost. Capture appends, so the file's last
+ * fact line is its newest.
  */
-function holds(file: MemoryFile | undefined, key: string, today: string): boolean {
+function holds(file: MemoryFile | undefined, words: string, quote: string, today: string): boolean {
+  const key = normaliseText(words);
   if (file === undefined || key === "") return false;
   const newestFirst = file.facts
     .split("\n")
     .flatMap((raw) => readFact(raw) ?? [])
     .reverse();
-  return repeatCandidates(newestFirst, today).some((fact) => normaliseText(fact.text) === key);
+  return repeatCandidates(newestFirst, today).some(
+    (fact) => says(fact.text, key) && holdsWords(fact.text, quote),
+  );
 }
 
 /**
  * Saves a fact as one line of `memory/<topic>.md`. An assumption (origin
- * `ai`) always goes to memory/open-questions.md. A fact that says the same as
- * the file's newest fact, or as one of its facts dated today, is not written
- * again (decision 226); the same words as an older fact are saved as the
- * newest line. A memory file that did not load is not in the state; the store
+ * `ai`) always goes to memory/open-questions.md. A quote follows the words in
+ * quotation marks, inside the same line, so every version of the CLI reads it
+ * as ordinary text. A fact that says the same as the file's newest fact, or as
+ * one of its facts dated today, is not written again (decision 226) unless it
+ * brings a quote that line lacks; the same words as an older fact are saved as
+ * the newest line. A memory file that did not load is not in the state; the store
  * refuses to write it (`broken_file`).
  */
 async function saveFact(
@@ -189,7 +225,8 @@ async function saveFact(
   const words = lineText(sent.text);
   const file = state.memory.find((m) => m.slug === topic);
   const today = ctx.today();
-  if (holds(file, normaliseText(words), today)) {
+  const quote = factQuote(sent.quote);
+  if (holds(file, words, quote, today)) {
     return {
       saved: path,
       duplicate: true,
@@ -197,10 +234,11 @@ async function saveFact(
     };
   }
 
+  const said = holdsWords(words, quote) ? words : `${words} "${quote}"`;
   const saved = await ctx.store.apply({
     kind: "fact",
     topic,
-    line: factLine({ text: words, origin: sent.origin, date: today, source }),
+    line: factLine({ text: said, origin: sent.origin, date: today, source }),
     date: today,
   });
   return {

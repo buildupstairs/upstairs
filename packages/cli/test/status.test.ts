@@ -96,7 +96,7 @@ describe("upstairs status", () => {
     const { code, io } = await status(root, { now: new Date("2026-11-17T09:00:00Z") });
     expect(code).toBe(0);
     expect(io.stdout).toContain(
-      "This plan is for the week of 2026-11-09. Start a new week with your coding agent.",
+      "This plan is for the week of 2026-11-09. Run npx upstairs week new to start a new week.",
     );
     expect(io.stdout).not.toContain("Week of 2026-11-09");
     expect(io.stdout).toContain("[ ] P1 Publish three onboarding articles");
@@ -110,7 +110,7 @@ describe("upstairs status", () => {
     // Local Monday a week later: the plan is for the week before.
     const next = await status(root, { now: new Date(2026, 10, 16, 0, 30) });
     expect(next.io.stdout).toContain(
-      "This plan is for the week of 2026-11-09. Start a new week with your coding agent.",
+      "This plan is for the week of 2026-11-09. Run npx upstairs week new to start a new week.",
     );
   });
 
@@ -120,7 +120,7 @@ describe("upstairs status", () => {
     const { code, io } = await status(root, { now: new Date(2026, 10, 8, 17, 0) });
     expect(code).toBe(0);
     expect(io.stdout).toContain("Week of 2026-11-09");
-    expect(io.stdout.join("\n")).not.toContain("Start a new week");
+    expect(io.stdout.join("\n")).not.toContain("week new");
   });
 
   it("counts only open cards and picks the newest by date", async () => {
@@ -346,7 +346,7 @@ describe("upstairs status", () => {
       ]);
     });
 
-    it("says when AGENTS.md has an older plan", async () => {
+    it("says when AGENTS.md is out of date", async () => {
       const root = await applied(async (r) => {
         await mkdir(join(r, ".codex"));
       });
@@ -354,7 +354,7 @@ describe("upstairs status", () => {
       const { code, io } = await status(root);
       expect(code).toBe(0);
       expect(io.stdout).toContain(
-        "AGENTS.md holds an older version of this plan, so your tools read that one. Run npx upstairs team apply.",
+        "AGENTS.md is out of date, so your tools read an older version. Run npx upstairs team apply.",
       );
       expect(io.stdout.join("\n")).not.toContain("read this plan from AGENTS.md");
     });

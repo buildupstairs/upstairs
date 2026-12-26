@@ -10,6 +10,7 @@
   "scripts": {
     "build": "pnpm --filter upstairs build",
     "test": "pnpm -r test",
+    "test:scripts": "node --test scripts/your-last-week/your-last-week.test.mjs",
     "typecheck": "pnpm -r typecheck",
     "format:check": "prettier --check ."
   },

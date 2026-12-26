@@ -14,7 +14,14 @@ import { saveCredential } from "../src/credentials.ts";
 import { failureLine } from "../src/commands/sync.ts";
 import { SYNC_ROUNDS } from "../src/sync/engine.ts";
 import { run } from "../src/main.ts";
-import { makeIo, snapshotTree, tempDir, tempRepo, type TestIo } from "./helpers.ts";
+import {
+  makeIo,
+  snapshotTree,
+  tempDir,
+  tempRepo,
+  type MakeIoOptions,
+  type TestIo,
+} from "./helpers.ts";
 import { COMPANY, fakeSync, ORIGIN, TOKEN, type FakeSync } from "./sync-server.ts";
 
 // `npx upstairs sync` (Task A5, calls 350 to 356) against a fake server: the first sync imports
@@ -1527,6 +1534,238 @@ describe("a later sync", () => {
   });
 });
 
+describe("a week started with `upstairs week new`", () => {
+  const FRIDAY = new Date("2026-11-13T11:00:00Z");
+  const WEEK = "2026-11-16";
+
+  /** A command on the Friday of Lumen's week, signed in, with the answers at its questions. */
+  async function onFriday(
+    w: World,
+    args: string[],
+    typed: MakeIoOptions["typed"] = [],
+  ): Promise<{ code: number; io: TestIo }> {
+    const env = { XDG_CONFIG_HOME: w.config };
+    const io = makeIo(w.root, { env, fetch: w.server.fetch, now: () => FRIDAY, typed });
+    return { code: await run(args, io), io };
+  }
+  /** I1 goes in, the goal stays, one priority. */
+  const ANSWERS = ["y", "", ["Ship the yearly plan"], "y"];
+  const ids = (w: World): string[] => (w.server.state().plan?.items ?? []).map((i) => i.id);
+
+  it("goes to the Desk as a plan of its own, and the old week stays there as it was", async () => {
+    const w = await world();
+    await sync(w);
+    const { code, io } = await onFriday(w, ["week", "new"], ANSWERS);
+    expect(io.stderr).toEqual([]);
+    expect(code).toBe(0);
+    expect(io.stdout[0]).toBe(copy.week.syncing);
+    expect(io.stdout).toContain(copy.week.syncs);
+    expect(io.stdout.at(-1)).toBe(copy.week.synced);
+    expect(io.stdout).not.toContain(copy.desk.undoHint);
+    // Where the old plan is kept is said once.
+    expect(io.stdout.filter((line) => line.includes("weeks/"))).toHaveLength(1);
+
+    // Each record of the new week is an addition under that week; nothing names the old one.
+    const push = w.server.pushes().at(-1) as { changes: { key: string; before?: unknown }[] };
+    expect(push.changes.map((c) => [c.key, "before" in c])).toEqual([
+      [`plan.md ${WEEK}`, false],
+      [`plan.md ${WEEK} P1`, false],
+      [`plan.md ${WEEK} P3`, false],
+      [`plan.md ${WEEK} P4`, false],
+      ["parked.md I1", true],
+    ]);
+    expect(w.server.state().plan?.week_start).toBe(WEEK);
+    expect(w.server.state().parked.map((i) => i.status)).toEqual(["done"]);
+    // The week files are this folder's own: no request holds one.
+    expect(JSON.stringify(w.server.requests)).not.toContain("weeks/");
+
+    // The next sync has nothing to send and leaves the kept week alone.
+    const files = await snapshotTree(join(w.root, "upstairs"));
+    const pushes = w.server.pushes().length;
+    expect((await sync(w)).code).toBe(0);
+    expect(w.server.pushes()).toHaveLength(pushes);
+    expect(await snapshotTree(join(w.root, "upstairs"))).toEqual(files);
+  });
+
+  it("is not taken back by desk undo once it is on the Desk", async () => {
+    const w = await world();
+    await sync(w);
+    await onFriday(w, ["week", "new"], ANSWERS);
+    const before = await snapshotTree(w.root);
+    const { code, io } = await onFriday(w, ["desk", "undo"]);
+    expect([code, io.stderr]).toEqual([1, [copy.week.onDesk(WEEK)]]);
+    expect(await snapshotTree(w.root)).toEqual(before);
+  });
+
+  /** onFriday with something that happens at question `at`, or a server that answers `gets` GETs. */
+  async function weekNew(
+    w: World,
+    opts: { at?: [number, () => Promise<void> | void]; gets?: number },
+  ): Promise<{ code: number; io: TestIo }> {
+    let gets = opts.gets ?? Infinity;
+    const io = makeIo(w.root, {
+      env: { XDG_CONFIG_HOME: w.config },
+      now: () => FRIDAY,
+      typed: ANSWERS,
+      beforeTyped: async (at) => {
+        if (at === opts.at?.[0]) await opts.at[1]();
+      },
+      fetch: (input, init) => {
+        if ((init?.method ?? "GET") === "GET" && gets-- <= 0) throw new TypeError("fetch failed");
+        return w.server.fetch(input, init);
+      },
+    });
+    return { code: await run(["week", "new"], io), io };
+  }
+  /** What the founder did on the Desk and this folder has not seen. */
+  const editDesk = (w: World): void =>
+    w.server.desk((s) => {
+      const plan = s.plan;
+      if (plan === undefined) throw new Error("no plan");
+      plan.quarter_goal = "40 customers";
+      plan.notes = "From the Desk.\n";
+      plan.items[0]!.done = true;
+      plan.items.push({ id: "P3", text: "Added on the Desk", done: false });
+    });
+
+  it("starts from the Desk's plan: its goal, notes, ticks and items", async () => {
+    const w = await world();
+    await sync(w);
+    editDesk(w);
+    const { code, io } = await weekNew(w, {});
+    expect([code, io.stderr]).toEqual([0, []]);
+    expect(w.server.state().plan).toMatchObject({
+      week_start: WEEK,
+      quarter_goal: "40 customers",
+      notes: "From the Desk.\n",
+    });
+    expect(ids(w)).toEqual(["P3", "P4", "P5"]);
+    expect(await file(w.root, "weeks/2026-11-09.md")).toContain("Added on the Desk");
+  });
+
+  it("starts no week over an edit on the Desk made while it asks", async () => {
+    const w = await world();
+    await sync(w);
+    const { code, io } = await weekNew(w, { at: [2, () => editDesk(w)] });
+    expect([code, io.stderr]).toEqual([1, [copy.week.changedMeanwhile]]);
+    expect(w.server.state().plan?.week_start).toBe("2026-11-09");
+    const plan = await file(w.root, "plan.md");
+    expect(plan).toContain("week_start: 2026-11-09");
+    // The founder's next run starts from it.
+    expect(plan).toContain("Added on the Desk");
+    expect(await snapshotTree(join(w.root, "upstairs"))).not.toHaveProperty("weeks/");
+  });
+
+  it("does nothing offline, before the first question and after the yes", async () => {
+    const w = await world();
+    await sync(w);
+    const files = await snapshotTree(w.root);
+    const before = await weekNew(w, { gets: 0 });
+    expect([before.code, before.io.asked]).toEqual([1, []]);
+    expect(before.io.stderr).toEqual([copy.sync.offline(new URL(ORIGIN).host), copy.week.noSync]);
+    const after = await weekNew(w, { gets: 1 });
+    expect([after.code, after.io.asked.length]).toEqual([1, 4]);
+    expect(after.io.stderr.at(-1)).toBe(copy.week.noSync);
+    const now = await snapshotTree(w.root);
+    // The first sync may note its time in .upstairs/; the company's files are as they were.
+    for (const name of Object.keys(now).filter((n) => !n.startsWith(".upstairs/"))) {
+      expect(now[name]).toBe(files[name]);
+    }
+    expect(w.server.state().plan?.week_start).toBe("2026-11-09");
+  });
+
+  it("is taken back while its own sync has not gone through, and the Desk never sees it", async () => {
+    const w = await world();
+    await sync(w);
+    const files = await snapshotTree(join(w.root, "upstairs"));
+    const { code, io } = await weekNew(w, { gets: 2 });
+    expect(code).toBe(0);
+    expect(io.stdout.at(-1)).toBe(copy.desk.undoHint);
+    expect((await onFriday(w, ["desk", "undo"])).code).toBe(0);
+    expect(await snapshotTree(join(w.root, "upstairs"))).toEqual(files);
+    expect(w.server.state().plan?.week_start).toBe("2026-11-09");
+    expect(w.server.pushes()).toHaveLength(1);
+  });
+
+  it("signed out it stays local, says so, and the next sync notes what the Desk changed", async () => {
+    const w = await world();
+    await sync(w);
+    editDesk(w);
+    const env = { XDG_CONFIG_HOME: await dir() };
+    const io = makeIo(w.root, { env, now: () => FRIDAY, typed: ANSWERS });
+    expect(await run(["week", "new"], io)).toBe(0);
+    expect(io.stdout[0]).toBe(copy.week.signedOut);
+    expect((await sync(w)).code).toBe(0);
+    const notes = await file(w.root, "sync-conflicts.md");
+    expect(notes).toContain("Added on the Desk");
+    expect(notes).toContain("40 customers");
+  });
+
+  it.each([
+    ["before the questions", 0],
+    ["during the questions", 1],
+  ])("goes on locally when sync closed %s", async (_when, opened) => {
+    const w = await world();
+    await sync(w);
+    const synced = await snapshotTree(join(w.root, "upstairs"));
+    const held = w.server.state();
+    // The account's plan no longer includes sync: every request is refused from here on.
+    let open = opened;
+    const io = makeIo(w.root, {
+      env: { XDG_CONFIG_HOME: w.config },
+      now: () => FRIDAY,
+      typed: ANSWERS,
+      fetch: async (input, init) =>
+        open-- > 0
+          ? w.server.fetch(input, init)
+          : new Response(JSON.stringify({ error: "not_open" }), {
+              status: 403,
+              headers: { "content-type": "application/json" },
+            }),
+    });
+    expect(await run(["week", "new"], io)).toBe(0);
+    expect(io.stdout.filter((line) => line === copy.week.notOpen)).toHaveLength(1);
+    expect(io.stdout.includes(copy.week.syncs)).toBe(opened === 1);
+    expect(io.stdout.at(-1)).toBe(copy.desk.undoHint);
+    // The sync after the write says once that the change stays here.
+    expect(io.stderr).toEqual([copy.sync.afterWriteFailed(copy.sync.notOpen)]);
+    expect(await file(w.root, "plan.md")).toContain(`week_start: ${WEEK}`);
+    expect(w.server.state()).toEqual(held);
+
+    expect((await onFriday(w, ["desk", "undo"])).code).toBe(0);
+    expect(await snapshotTree(join(w.root, "upstairs"))).toEqual(synced);
+  });
+
+  it("in a folder that never synced, a signed-in device names the sync", async () => {
+    const w = await world();
+    const { code, io } = await onFriday(w, ["week", "new"], ANSWERS);
+    expect([code, io.stdout[0]]).toEqual([0, copy.week.neverSynced]);
+    expect(w.server.requests).toEqual([]);
+  });
+
+  it("says so when the Desk started that week already", async () => {
+    const w = await world();
+    await sync(w);
+    // The Desk's "Start next week": the open items under their numbers.
+    w.server.desk((s) => {
+      const plan = s.plan;
+      if (plan === undefined) throw new Error("no plan");
+      s.plan = { ...plan, week_start: WEEK, items: plan.items.filter((i) => !i.done) };
+    });
+    const { code, io } = await onFriday(w, ["week", "new"]);
+    expect([code, io.asked, io.stdout.at(-1)]).toEqual([0, [], copy.week.already(WEEK)]);
+    expect(ids(w)).toEqual(["P1"]);
+  });
+
+  it("says nothing of a Desk in a folder that never synced", async () => {
+    const w = await world({ signedIn: false });
+    const { io } = await onFriday(w, ["week", "new"], ANSWERS);
+    expect(io.stdout).not.toContain(copy.week.syncs);
+    expect(io.stdout.at(-1)).toBe(copy.desk.undoHint);
+    expect(w.server.requests).toEqual([]);
+  });
+});
+
 describe("skills and generated files (call 351)", () => {
   async function skillsTree(root: string): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
@@ -1560,6 +1799,43 @@ describe("skills and generated files (call 351)", () => {
     const { code } = await sync(w);
     expect(code).toBe(0);
     expect(await skillsTree(w.root)).toEqual(before);
+    await expect(stat(join(w.root, "AGENTS.md"))).rejects.toThrow();
+  });
+
+  it("updates AGENTS.md when the answered card behind a decision changed, not for an open one", async () => {
+    const w = await world();
+    const text = "Ship Thursday: old exports show an error.";
+    await sync(w);
+    w.server.desk((s) => {
+      const card = {
+        date: "2026-11-10",
+        kind: "decision" as const,
+        source: "mcp",
+        text: `Options:\n1. ${text}\n2. Wait: it goes next week.`,
+      };
+      s.desk.unshift({ ...card, code: "P90", status: "done", title: "Ship it?" });
+      s.desk.unshift({ ...card, code: "P91", status: "open", title: "Ask again?" });
+      s.decisions.push({
+        id: "D3",
+        date: "2026-11-10",
+        origin: "founder",
+        source: "upstairs desk P90",
+        text,
+      });
+    });
+    await sync(w);
+    const agents = (): Promise<string> => readFile(join(w.root, "AGENTS.md"), "utf8");
+    expect(await agents()).toContain(`"Ship it?" Answer: ${text}`);
+    const retitle = (code: string, title: string): void =>
+      w.server.desk((s) => {
+        for (const card of s.desk) if (card.code === code) card.title = title;
+      });
+    retitle("P90", "Ship the import?");
+    await sync(w);
+    expect(await agents()).toContain(`"Ship the import?" Answer: ${text}`);
+    await rm(join(w.root, "AGENTS.md"));
+    retitle("P91", "Ask once more?");
+    await sync(w);
     await expect(stat(join(w.root, "AGENTS.md"))).rejects.toThrow();
   });
 
@@ -1767,6 +2043,7 @@ describe("no network call outside the commands that need one", () => {
       "commands/mcp.ts",
       "commands/settle.ts",
       "commands/settle.ts",
+      "commands/week-new.ts",
       "sync/after-write.ts",
     ]);
     // desk undo runs the same sync after the Desk answers not_undoable (ruling R11), and

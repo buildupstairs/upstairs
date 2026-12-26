@@ -297,6 +297,16 @@ function isGeneratedFrom(key: string): boolean {
   );
 }
 
+/**
+ * Whether the change is one of a closed decision card: the generated files show its question
+ * with the decision it was answered with (`questionOf`). No other card is in them.
+ */
+function isAnsweredCard({ before, after }: RecordChange): boolean {
+  return [before, after].some(
+    (r) => r?.kind === "card" && r.value.kind === "decision" && r.value.status === "done",
+  );
+}
+
 /** Writes `text` to the file unless it holds it already (decision 135). */
 async function writeIfChanged(root: string, rel: string, text: string): Promise<void> {
   if ((await readOptional(join(root, FOLDER, rel))) === text) return;
@@ -655,7 +665,9 @@ async function round(r: Round): Promise<RoundEnd> {
     sent: result.toRemote.length,
     received: result.toFiles.length,
     notes: entries.length,
-    generatedStale: [...result.toFiles, ...result.toRemote].some((c) => isGeneratedFrom(c.key)),
+    generatedStale: [...result.toFiles, ...result.toRemote].some(
+      (c) => isGeneratedFrom(c.key) || isAnsweredCard(c),
+    ),
   };
 }
 

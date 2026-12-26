@@ -6,6 +6,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -207,6 +208,41 @@ describe("folder", () => {
       expect(await validateFolder(root)).toEqual([]);
     },
   );
+
+  it("finds an open card's plan item in a kept week too (`upstairs week new`)", async () => {
+    const root = await copyFixture();
+    const path = join(root, "upstairs/plan.md");
+    const text = await readFile(path, "utf8");
+    // P1 was done in the week that went; its review card G07 is still open.
+    await mkdir(join(root, "upstairs/weeks"));
+    await writeFile(join(root, "upstairs/weeks/2026-11-09.md"), text);
+    await writeFile(join(root, "upstairs/weeks/notes.md"), "no plan\n");
+    const items = text.indexOf("items:\n");
+    const end = text.indexOf("---\n", items);
+    const next = text.slice(0, items) + text.slice(end);
+    await writeFile(path, next.replace("2026-11-09", "2026-11-16"));
+    expect(await validateFolder(root)).toEqual([]);
+
+    await rm(join(root, "upstairs/weeks/2026-11-09.md"));
+    expect(await validateFolder(root)).toEqual([
+      { path: "upstairs/desk.md", message: "G07: plan item P1 is not in plan.md" },
+    ]);
+  });
+
+  it("names a weeks/ that is a file or a link, and still checks the cards", async () => {
+    const root = await copyFixture();
+    const desk = join(root, "upstairs/desk.md");
+    await writeFile(desk, (await readFile(desk, "utf8")).replace("plan_item: P1", "plan_item: P9"));
+    const found = [
+      { path: "upstairs/weeks", message: "must be a folder, not a file or a link" },
+      { path: "upstairs/desk.md", message: "G07: plan item P9 is not in plan.md" },
+    ];
+    await writeFile(join(root, "upstairs/weeks"), "x\n");
+    expect(await validateFolder(root)).toEqual(found);
+    await rm(join(root, "upstairs/weeks"));
+    await symlink(join(root, "upstairs/agents"), join(root, "upstairs/weeks"));
+    expect(await validateFolder(root)).toEqual(found);
+  });
 
   it("ignores files that are not Markdown", async () => {
     const root = await copyFixture();

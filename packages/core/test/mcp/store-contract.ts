@@ -9,6 +9,7 @@ import {
 } from "../../src/mcp/index.ts";
 import { capture } from "../../src/mcp/tools/capture.ts";
 import { searchMemory } from "../../src/mcp/tools/search-memory.ts";
+import { LANDING_ANSWERS, LANDING_CARD, LANDING_QUERY, landingDecision } from "./landing-card.ts";
 import { lumenState, refusal, testContext, type LumenOver } from "./helpers.ts";
 
 // The core contract of a CompanyStore. Core's own suite runs it for MemoryStore and
@@ -528,6 +529,27 @@ export function storeContract<S extends CompanyStore>(
         duplicate: true,
       });
       expect((await store.load()).state.memory).toEqual(before);
+    });
+
+    // The acceptance test of "an answer is always read with its question" (2026-12-24): in the
+    // folder store and in the web store, whose SQL suite runs this contract too.
+    it("finds each of the landing card's three answers by words of its question", async () => {
+      expect(LANDING_ANSWERS).toHaveLength(3);
+      for (const answer of LANDING_ANSWERS) {
+        const store = await make({ desk: [LANDING_CARD], decisions: [landingDecision(answer)] });
+        const found = await ok(searchMemory, { query: LANDING_QUERY }, on(store, "2026-11-11"));
+        expect(found.items).toEqual([
+          {
+            kind: "decision",
+            ref: "D1",
+            date: "2026-11-10",
+            origin: "founder",
+            status: "confirmed",
+            question: "Ship the payments import this week?",
+            text: answer,
+          },
+        ]);
+      }
     });
   });
 }

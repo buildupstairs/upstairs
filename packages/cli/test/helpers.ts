@@ -22,6 +22,13 @@ export type MakeIoOptions = {
   terminal?: boolean;
   /** What the founder types at a question; "y" by default. */
   answer?: string | (() => Promise<string>);
+  /**
+   * What the founder does at the questions of a command he can stop, in order: a line, the lines
+   * of a list, or `undefined` for Ctrl-C. A question past the last one fails the test.
+   */
+  typed?: (string | string[] | undefined)[];
+  /** Runs before each of those answers, with the number of the question from 0. */
+  beforeTyped?: (at: number) => Promise<void>;
 };
 
 const noFetch: typeof fetch = () => {
@@ -44,6 +51,14 @@ export function makeIo(cwd: string, opts: MakeIoOptions = {}): TestIo {
   const slept: number[] = [];
   const asked: string[] = [];
   const { answer = "y" } = opts;
+  const typed = [...(opts.typed ?? [])];
+  let at = 0;
+  const next = async (question: string): Promise<string | string[] | undefined> => {
+    asked.push(question);
+    if (typed.length === 0) throw new Error(`This test does not expect the question: ${question}`);
+    await opts.beforeTyped?.(at++);
+    return typed.shift();
+  };
   return {
     cwd,
     env: isolated(opts.env),
@@ -56,6 +71,16 @@ export function makeIo(cwd: string, opts: MakeIoOptions = {}): TestIo {
     ask: async (question) => {
       asked.push(question);
       return typeof answer === "string" ? answer : answer();
+    },
+    askOrStop: async (question) => {
+      const line = await next(question);
+      if (Array.isArray(line)) throw new Error(`"${question}" takes one line`);
+      return line;
+    },
+    askList: async (question) => {
+      const lines = await next(question);
+      if (typeof lines === "string") throw new Error(`"${question}" takes a list`);
+      return lines;
     },
     // A wait is recorded, never waited, so a test of a retry stays fast.
     sleep: async (ms) => {

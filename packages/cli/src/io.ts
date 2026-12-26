@@ -16,6 +16,10 @@ export type Io = {
   terminal: boolean;
   /** Asks the founder on the terminal and gives what he typed; empty when he typed nothing. */
   ask: (question: string) => Promise<string>;
+  /** As `ask`, but `undefined` when he stops (Ctrl-C), so a command with more questions ends. */
+  askOrStop: (question: string) => Promise<string | undefined>;
+  /** Asks for a list, one entry per line until an empty line; `undefined` when he stops. */
+  askList: (question: string) => Promise<string[] | undefined>;
   /** Waits `ms` milliseconds; tests record the wait instead. */
   sleep: (ms: number) => Promise<void>;
 };

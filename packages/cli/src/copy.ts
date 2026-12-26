@@ -63,6 +63,11 @@ export const TOOL_NAMES: Readonly<Record<PlanTool, string>> = Object.freeze({
 const listOf = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
+/** The words of `upstairs week`'s counts. */
+const changes = (count: number): string => `${count} ${count === 1 ? "change" : "changes"}`;
+const looks = (count: number): string => (count === 1 ? "looks" : "look");
+const andMore = (count: number): string => (count === 0 ? "" : `, and ${count} more`);
+
 /** The ending of every too-large line (call 532): the check reads a skill whole or not at all. */
 const CHECKED_NOTHING =
   "Upstairs checks a skill only when it reads all of it, so it checked nothing and will not import this skill.";
@@ -87,6 +92,8 @@ export const copy = {
     "  sync                         Sync upstairs/ with your Desk.",
     "  desk                         List your open cards, close one or undo your last change.",
     "  parked                       List your parked ideas, then keep, drop or plan one.",
+    "  week [--last]                Show what got built this week, or the week before, against your plan.",
+    "  week new                     Start a new week from what is open and your parked ideas.",
     "  decide <id> --confirm        Confirm a decision a tool reported, or --discard it.",
     "  decide --rule <file> <text>  Record a rule from one of your files as your decision.",
     "  done <item>                  Mark an item of this week's plan as done.",
@@ -120,6 +127,8 @@ export const copy = {
     ready: (root: string): string => `upstairs set up ${root} for the interview.`,
     wrote: (path: string): string => `Wrote ${path}.`,
     next: "Next: ask your coding agent to run the upstairs-interview skill.",
+    offerWeek:
+      "To see what got built in your last 7 days, run npx upstairs week. It reads git on this computer and sends nothing.",
     // upstairs/README.md, written once; the founder may edit it.
     readme: [
       "This folder holds your company for Upstairs: the company, the week's plan, the team and the desk.",
@@ -338,7 +347,7 @@ export const copy = {
     notKept: (reason: string): string =>
       `Your change is saved in upstairs/, but npx upstairs desk undo cannot take it back: ${reason}`,
     nothingToUndo:
-      "There is no change to take back. npx upstairs desk undo takes back the last change of upstairs desk, parked, decide or done, once.",
+      "There is no change to take back. npx upstairs desk undo takes back the last change of upstairs desk, parked, decide, done or week new, once.",
     changedSince: (ref: string): string =>
       `${ref} changed since your last change, so upstairs took nothing back.`,
     // After `choose` on a signed-in device, whose sync sends the choice to the Desk at once.
@@ -383,7 +392,164 @@ export const copy = {
     noPlan: (id: string): string =>
       `There is no upstairs/plan.md, so upstairs did not plan ${id}. Ask your coding agent to start this week's plan, then run npx upstairs parked plan ${id} again.`,
     oldWeek: (weekStart: string, id: string): string =>
-      `upstairs/plan.md is for the week of ${weekStart}, so upstairs did not add ${id} to it. Ask your coding agent to start this week's plan, then run npx upstairs parked plan ${id} again.`,
+      `upstairs/plan.md is for the week of ${weekStart}, so upstairs did not add ${id} to it. Run npx upstairs week new to start a new week, then npx upstairs parked plan ${id} again.`,
+  },
+  // `npx upstairs week` and `week new` (the founder, 2026-12-24). Not yet reviewed by Brand.
+  week: {
+    usage: "Usage: npx upstairs week [--last], or npx upstairs week new",
+    // `npx upstairs week`: what git and runs.md say about the week, against the plan.
+    report: {
+      title: (week: string, running: boolean): string =>
+        `Week of ${week}${running ? ", so far" : ""}`,
+      mine: "My week",
+      titleDays: "Your last 7 days",
+      mineDays: "My last 7 days",
+      // Before the report, without a plan.
+      askDays:
+        "There is no plan yet. Which goals did you have for the last 7 days? Up to three, one per line. An empty line ends the list.",
+      askWeek: (week: string): string =>
+        `There is no plan for the week of ${week}. Which goals did you have that week? Up to three, one per line. An empty line ends the list.`,
+      goalId: (number: number): string => `Goal ${number}`,
+      askAgain: "upstairs needs at least one goal to compare your commits with. Try once more.",
+      noGoals:
+        "No goal, so there is nothing to compare. Run npx upstairs week again when you have one.",
+      noTerminal:
+        "There is no plan to compare with, so upstairs asks for your goals, and that needs your terminal. Run it there yourself.",
+      notStarted: (week: string): string =>
+        `Your plan is for the week of ${week}, which has not started. Run npx upstairs week --last to see the week before it.`,
+      // "all" is false when a very large repository was read in part.
+      total: (count: number, all: boolean): string =>
+        all ? changes(count) : `the newest ${changes(count)}`,
+      head: (title: string, total: string): string =>
+        `${title}: ${total}, merges left out. A squash merge can count twice.`,
+      guess: 'A "looks like" is a guess from commit messages and file names.',
+      topic: (id: string, text: string, done: boolean): string =>
+        `${id} ${text}${done ? " (done)" : ""}`,
+      // A run in runs.md, the one place an AI tool is named, by the names the Desk uses.
+      tools: { "claude-code": "Claude Code", codex: "Codex", claude: "Claude", chatgpt: "ChatGPT" },
+      logged: (who: string, blocked: boolean, task: string): string =>
+        `${who} logged${blocked ? " as blocked" : ""}: ${task}`,
+      looksLike: (text: string): string => `looks like: ${text}`,
+      looksLikeBy: (text: string, words: readonly string[]): string =>
+        `looks like: ${text} [${words.join(", ")}]`,
+      line: (text: string, times: number): string =>
+        `  ${text}${times > 1 ? ` (${times} times)` : ""}`,
+      more: (count: number, guesses: number): string =>
+        `and ${count} more${guesses === 0 ? "" : guesses === count ? ", all guesses" : `, ${guesses} of them ${guesses === 1 ? "a guess" : "guesses"}`}`,
+      moreIdeas: (count: number): string => `and ${count} more ${count === 1 ? "idea" : "ideas"}`,
+      moreBranches: (count: number): string =>
+        `and ${count} more ${count === 1 ? "branch" : "branches"}`,
+      moreLine: (more: string): string => `  ${more}`,
+      nothing: (against: "plan" | "goals"): string =>
+        `  Nothing that looks like this ${against === "plan" ? "item" : "goal"}`,
+      tooGeneral: (against: "plan" | "goals"): string =>
+        against === "plan"
+          ? "  No commit names this item, and its words are too general to guess"
+          : "  The words of this goal are too general to guess",
+      nothingFor: (ids: readonly string[]): string => `Nothing that looks like ${ids.join(", ")}`,
+      off: (against: "plan" | "goals"): string =>
+        against === "plan" ? "Not on your plan" : "Not on your goals",
+      built: "Parked, and built anyway",
+      builtNamed: (id: string, idea: string, commit: string, more: number): string =>
+        `${id} ${idea}, named by: ${commit}${andMore(more)}`,
+      builtGuess: (id: string, idea: string, commit: string, more: number): string =>
+        `${id} ${idea}, looks like: ${commit}${andMore(more)}`,
+      // Git cannot tell a squash merge from work that is still open, so the heading says so.
+      branches:
+        "On no main branch (a squash-merged branch still shows here, remote ones as of your last fetch)",
+      detached: "no branch, on a detached HEAD",
+      branch: (name: string, count: number): string => `${name}: ${changes(count)}`,
+      // The line to pass on: counts only, no commit text and no name.
+      share: "To share:",
+      sharePlan: (mine: string, total: string, on: number, like: number, off: number): string =>
+        `${mine}: ${total}, ${on} on my plan, ${like} that ${looks(like)} like it, ${off} not on it.`,
+      shareGoals: (mine: string, total: string, like: number, goals: number, off: number): string =>
+        `${mine}: ${total}, ${like} that ${looks(like)} like my ${goals === 1 ? "goal" : `${goals} goals`}, ${off} on something else.`,
+      quiet: (week: string | undefined, running: boolean): string =>
+        week === undefined
+          ? "No commit in the last 7 days."
+          : running
+            ? "No commit this week."
+            : `No commit in the week of ${week}.`,
+      noneThere: "None of them is from that time.",
+      onlyOwn: "Every commit only touches upstairs/ or AGENTS.md, so there is nothing to compare.",
+      shallow: "This is a shallow clone, so some of its history is missing.",
+      truncated: (count: number): string =>
+        `This repository is large, so upstairs read only its newest ${count} commits.`,
+      noFiles: "upstairs could not read the file names, so it used commit messages only.",
+      noMain:
+        "There is no main, master or trunk branch, so upstairs did not check what is on none.",
+      withoutFile: (path: string): string => `The report leaves out ${path}.`,
+      noGit: "upstairs could not find git. Install git, then run npx upstairs week again.",
+      notRepo:
+        "This folder is not in a git repository, and upstairs week reads git. Run it in your project's repository.",
+      notTrusted:
+        "Git does not trust this folder because another user owns it, so upstairs could not read its history.",
+      unreadable: "upstairs could not read the history of this repository.",
+    },
+    unknownSubcommand: (name: string): string => `upstairs week has no command "${name}".`,
+    noTerminal:
+      "upstairs week new sets your plan, so it runs only in your terminal. Run it there yourself; an assistant never runs it.",
+    noPlan:
+      "There is no upstairs/plan.md to start a new week from, so upstairs changed nothing. Ask your coding agent to run the upstairs-interview skill, which writes your first plan.",
+    already: (week: string): string =>
+      `upstairs/plan.md is already the plan for the week of ${week}, so upstairs changed nothing.`,
+    fromFriday: "From Friday on, npx upstairs week new starts the next week.",
+    notUtf8:
+      "upstairs/plan.md is not UTF-8 text, so upstairs could not keep it byte for byte and changed nothing. Save the file as UTF-8, then run npx upstairs week new again.",
+    keptDiffers: (path: string): string =>
+      `${path} is there already and differs from upstairs/plan.md, so upstairs changed nothing. Move or rename that file, then run npx upstairs week new again.`,
+    notAFile: (path: string): string =>
+      `${path} is not what upstairs expects there (a link, or a file in the place of a folder), so upstairs changed nothing. Move or rename it, then run npx upstairs week new again.`,
+    // What will happen, before the first question.
+    moves: (from: string, to: string): string =>
+      `The week of ${to} starts with what is still open from the week of ${from}:`,
+    nothingOpen: (from: string, to: string): string =>
+      `Nothing is open from the week of ${from}, so the week of ${to} starts empty.`,
+    item: (id: string, text: string): string => `  ${id} ${text}`,
+    staysDone: (ids: readonly string[]): string =>
+      `Done, and staying in the old week: ${ids.join(", ")}.`,
+    notesMove: "The notes in upstairs/plan.md move along.",
+    keeps: (path: string): string => `Your old plan stays in ${path}.`,
+    openCards: (codes: readonly string[]): string =>
+      `Still open for an item that stays there: ${codes.join(", ")}. Run npx upstairs desk to answer ${codes.length === 1 ? "it" : "them"}.`,
+    // A folder with a Desk syncs before the plan is read, so the week starts from the Desk's plan.
+    syncing: "upstairs syncs with your Desk first, which can update your files.",
+    noSync:
+      "The sync did not go through, so upstairs started no new week, and your plan stays as it is. Run npx upstairs week new again later.",
+    signedOut:
+      "This device is signed out, so changes from your Desk may be missing here. To get them, stop here, then run npx upstairs login and npx upstairs sync.",
+    // The account's plan does not include sync, or no longer does.
+    notOpen:
+      "Sync is not open for your account now, so the new week stays on this computer, and changes from your Desk may be missing here.",
+    neverSynced:
+      "This folder has never synced on this computer, so the new week stays here. If your company has a Desk, stop here and run npx upstairs sync first.",
+    // The Desk never goes back to an older week.
+    syncs:
+      "The new week goes to your Desk right after your yes, and desk undo no longer takes it back then.",
+    untilYes: "upstairs writes nothing of the new week until your yes at the end. Ctrl+C stops.",
+    ideas: "Your parked ideas, oldest first. Enter leaves an idea parked.",
+    askIdea: (id: string): string => `Put ${id} into the week? [y/N] `,
+    goal: (goal: string): string => `Quarter goal: ${goal}`,
+    noGoal: "Your plan has no quarter goal.",
+    askGoal: "New quarter goal (Enter keeps it): ",
+    askGoalNone: "Quarter goal (Enter leaves it out): ",
+    askPriorities: "New priorities, one per line. An empty line ends the list.",
+    // The whole week, before the one yes.
+    week: (to: string): string => `The week of ${to}`,
+    empty: "  No items yet.",
+    ask: (to: string): string => `Start the week of ${to}? [y/N] `,
+    stopped: "upstairs started no new week, and your plan stays as it is.",
+    changedMeanwhile:
+      "Your plan or a parked idea changed while upstairs asked you, so upstairs started no new week. Run npx upstairs week new again to start from the change.",
+    started: (to: string, count: number): string =>
+      `Started the week of ${to} with ${count === 1 ? "1 item" : `${count} items`}.`,
+    synced: "The new week is on your Desk, and desk undo no longer takes it back.",
+    // desk undo.
+    back: (from: string): string => `upstairs/plan.md is the week of ${from} again.`,
+    keptGone: (path: string): string => `Took ${path} away.`,
+    onDesk: (to: string): string =>
+      `The week of ${to} may be on your Desk already, and the Desk never goes back to an older week, so upstairs took nothing back. Change upstairs/plan.md instead.`,
   },
   // upstairs skills check (plan P9, Task 2). The report's first line, its hints and the line
   // shape are the plan's; Brand scored the rest in Task 4 (BRD-15). Every name and path in a
@@ -710,6 +876,8 @@ export const copy = {
       `Proposed ${slug}: ${name} (${role}).`,
     ready: (root: string): string => `upstairs set up ${root} from your interview result.`,
     next: "Next: run npx upstairs status.",
+    offerWeek:
+      "To see this week's commits against your plan, run npx upstairs week. It reads git on this computer and sends nothing.",
     nextProposals:
       "Next: run npx upstairs team show, then npx upstairs team accept with the agents you want.",
   },
@@ -813,7 +981,7 @@ export const copy = {
       `${name}, floor ${stage} · ${floor}`,
     week: (weekStart: string): string => `Week of ${weekStart}`,
     oldWeek: (weekStart: string): string =>
-      `This plan is for the week of ${weekStart}. Start a new week with your coding agent.`,
+      `This plan is for the week of ${weekStart}. Run npx upstairs week new to start a new week.`,
     item: (done: boolean, id: string, text: string): string =>
       `${done ? "[x]" : "[ ]"} ${id} ${text}`,
     noItems: "The plan has no items yet.",
@@ -860,7 +1028,7 @@ export const copy = {
       unreadable:
         "upstairs cannot read its section of AGENTS.md, so it cannot tell which tool reads this plan. Run npx upstairs doctor to see why.",
       stale:
-        "AGENTS.md holds an older version of this plan, so your tools read that one. Run npx upstairs team apply.",
+        "AGENTS.md is out of date, so your tools read an older version. Run npx upstairs team apply.",
       noImport: (path: string): string =>
         `${path} does not import AGENTS.md, so Claude Code does not read this plan. Run npx upstairs team apply.`,
       localOnly:

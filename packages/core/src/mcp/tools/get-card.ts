@@ -45,7 +45,7 @@ export const getCard = defineTool({
         ? { agent: { slug: agent.slug, name: agent.name, role: agent.role, goal: agent.goal } }
         : {}),
       company: { name: state.company.name, offer: state.company.offer },
-      decisions: decisionItems(state.decisions, DECISIONS),
+      decisions: decisionItems(state.decisions, state.desk, DECISIONS),
       message: fill(MESSAGES.GET_CARD_OK, { code: card.code }),
     };
   },

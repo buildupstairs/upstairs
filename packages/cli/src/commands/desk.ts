@@ -1,4 +1,5 @@
 import {
+  answered,
   appendDecision,
   cardOptions,
   parseDecisions,
@@ -39,11 +40,12 @@ import { syncAfterWrite } from "../sync/after-write.ts";
 import { folderOwner, ownSignIn } from "../sync/bound.ts";
 import { oneLine } from "../text.ts";
 import { settleUnsureUndo, undoOnTheDesk, unsettled, type SettledUndo } from "./settle.ts";
+import { undoWeek } from "./week-new.ts";
 
 // `npx upstairs desk` (call 363, decision 208): the open cards of upstairs/desk.md, newest
 // first; `done` and `drop` close one, `choose` closes a decision card with the founder's choice
 // as a founder decision, as the Desk records it (call 236), and `undo` takes back the last change
-// of `upstairs desk`, `parked`, `decide` or `done`. A decision card never closes as done: only a choice
+// of `upstairs desk`, `parked`, `decide`, `done` or `week new`. A decision card never closes as done: only a choice
 // records its decision (principle 4), and `drop` closes it without one, as the Desk's Reject.
 
 /** The reasons of decision 29 as the command line takes them. */
@@ -245,7 +247,11 @@ const choose =
           { kind: "card", before, after },
         ],
       },
-      out: [d.chose(added.id, oneLine(chosen.line)), d.done(code), d.undoHint],
+      out: [
+        d.chose(added.id, answered(oneLine(before.title), oneLine(chosen.line))),
+        d.done(code),
+        d.undoHint,
+      ],
       // The sync right after sends the choice to the Desk, where undo takes it back for 10 minutes.
       syncedHint: d.choseSynced(added.id),
     };
@@ -407,12 +413,14 @@ const undo =
     if (journal.kind !== "ok") return refused(d.nothingToUndo);
     const changes = journal.journal.changes;
     const touches = (...kinds: string[]): boolean => changes.some((c) => kinds.includes(c.kind));
-    // The founder's own yes or no, taken back only where he gives it.
-    if (touches("settled", "settled_desk", "item_done") && !io.terminal) {
+    // The founder's own yes, no or new week, taken back only where he gives it.
+    if (touches("settled", "settled_desk", "item_done", "week") && !io.terminal) {
       return refused(d.undoNoTerminal);
     }
     const answered = changes.find((c) => c.kind === "settled_desk");
     if (answered?.kind === "settled_desk") return undoOnTheDesk(root, io, answered, took.settled);
+    const started = changes.find((c) => c.kind === "week");
+    if (started?.kind === "week") return undoWeek(root, started, texts);
 
     const desk = logValue(texts["desk.md"], "desk.md", parseDesk, []);
     const parked = logValue(texts["parked.md"], "parked.md", parseParked, []);

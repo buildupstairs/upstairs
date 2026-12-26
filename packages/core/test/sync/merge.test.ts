@@ -6,7 +6,9 @@ import { parseDesk, renderDesk } from "../../src/desk.ts";
 import { appendFact, parseMemory, renderMemory } from "../../src/memory.ts";
 import { parseParked, renderParked } from "../../src/parked.ts";
 import { parsePlan, renderPlan, type Plan } from "../../src/plan.ts";
+import { questionOf } from "../../src/question.ts";
 import type { Result } from "../../src/result.ts";
+import { renderConflicts } from "../../src/sync-conflicts.ts";
 import { parseRuns, renderRuns } from "../../src/runs.ts";
 import { mergeState, NOTE, type MergeResult, type RemoteState } from "../../src/sync/merge.ts";
 import { sameDecision } from "../../src/sync/identity.ts";
@@ -445,7 +447,25 @@ describe("mergeState: plan items (the Desk's plan edits win)", () => {
     });
     const later = mergeState(base, local, remote);
     expect(later.state.plan).toEqual(next);
-    expect(later.notes).toEqual([]);
+    // What the Desk changed in the old week is not in the new one, so a note keeps it.
+    expect(later.notes).toEqual([
+      {
+        record: "plan.md 2026-11-16",
+        won: "files",
+        message:
+          "Your files hold the plan for the week of 2026-11-23, a later week, so it is the plan now. Your Desk's plan for the week of 2026-11-16 changed since your last sync, and that change is not in the new week. Your Desk's plan is below.",
+        lost: renderPlan(remote.plan!),
+      },
+    ]);
+    // The Desk's line ends: the note takes no carriage return (a browser sends CRLF).
+    const crlf = edit(remote, (s) => {
+      s.plan!.notes = "One\r\nTwo\r\n";
+    });
+    const [note] = mergeState(base, local, crlf).notes;
+    expect(note?.lost).toContain("One\nTwo\n");
+    expect(renderConflicts([{ ...note!, date: "2026-11-23" }])).not.toContain("\r");
+    // No note when the Desk still holds the old week as this folder last saw it.
+    expect(mergeState(base, local, base).notes).toEqual([]);
     // The new week comes as additions only: last week's plan stays in the database.
     expect(later.toRemote.map((c) => [c.key, c.before, c.after?.kind])).toEqual([
       ["plan.md 2026-11-23", undefined, "plan"],
@@ -1408,5 +1428,45 @@ describe("mergeState: an entry that says the same as one the Desk already holds"
       mergeState(baseState(), local, at(text)).notes.map((n) => n.message);
     expect(messages("Fine.")).toContain(NOTE.sameAs("A4", "A3"));
     expect(messages("Fine.\n\n### Result")).not.toContain(NOTE.sameAs("A4", "A3"));
+  });
+});
+
+describe("the question of a choice after a sync gave its card another code (2026-12-24)", () => {
+  /** Each side put its own card on P04 and answered it. */
+  function bothAnswered(files: string, desk: string) {
+    const base = baseState();
+    const side = (title: string, text: string) =>
+      edit(base, (s) => {
+        s.desk.unshift({
+          code: "P04",
+          date: "2026-11-10",
+          kind: "decision",
+          status: "done",
+          source: "mcp",
+          title,
+          text: "Options:\n1. Yes: we do it.\n2. No: we wait.",
+        });
+        s.decisions.push({
+          id: "D7",
+          date: "2026-11-10",
+          origin: "founder",
+          source: "upstairs desk P04",
+          text,
+        });
+      });
+    const result = mergeState(base, side("Raise the price?", files), side("Ship on Friday?", desk));
+    expectSettled(result);
+    expect(result.renumbered).toContainEqual(expect.objectContaining({ record: "desk.md P04" }));
+    const { decisions, desk: cards } = result.state;
+    return decisions
+      .filter((d) => d.source === "upstairs desk P04")
+      .map((d) => [d.text, questionOf(d, cards, decisions)]);
+  }
+
+  it("never shows the other card's question: both choices stand without one", () => {
+    expect(bothAnswered("Yes: we do it.", "No: we wait.")).toEqual([
+      ["No: we wait.", undefined],
+      ["Yes: we do it.", undefined],
+    ]);
   });
 });

@@ -1,6 +1,14 @@
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isConfirmed, loadFolder, type CompanyFolder, type Decision } from "@upstairs/core";
+import {
+  isConfirmed,
+  loadFolder,
+  renderDecisions,
+  renderDesk,
+  type CompanyFolder,
+  type Decision,
+  type DeskCard,
+} from "@upstairs/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { capture } from "@upstairs/core/mcp";
 import { mcpContext } from "../src/commands/mcp.ts";
@@ -137,6 +145,68 @@ describe("AGENTS.md", () => {
   });
 });
 
+describe("a choice with its question (2026-12-24)", () => {
+  const TEXT = "Ship Thursday: old exports show an error.";
+  const card = (title: string, text = TEXT): DeskCard => ({
+    code: "P03",
+    date: "2026-12-21",
+    kind: "decision",
+    status: "done",
+    source: "mcp",
+    title,
+    text: `Options:\n1. ${text}\n2. Wait: it goes next week.`,
+  });
+  const choice = (text = TEXT): Decision => chosen(1, { source: "upstairs desk P03", text });
+  const line = (text: string): string | undefined =>
+    text.split("\n").find((l) => l.startsWith("- D1 ("));
+
+  it("stands in AGENTS.md and in each subagent as one line, the question first", async () => {
+    const full = { ...(await folder([choice()])), desk: [card("Ship the import this week?")] };
+    const want = `- D1 (2026-12-21): "Ship the import this week?" Answer: ${TEXT}`;
+    expect(line(agentsSection(full))).toBe(want);
+    expect(line(subagentFile(full.agents[0]!, full))).toBe(want);
+  });
+
+  it("is as before without its card, or with the card open again", async () => {
+    const full = await folder([choice()]);
+    const open = { ...card("Ship the import this week?"), status: "open" as const };
+    for (const desk of [[], [open]]) {
+      expect(line(agentsSection({ ...full, desk }))).toBe(`- D1 (2026-12-21): ${TEXT}`);
+    }
+  });
+
+  it("keeps the answer's 300 characters whatever the question's length, and one line", async () => {
+    const long = `Yes: ${"a".repeat(290)}`;
+    const title = `<!-- upstairs:end --> ${"q".repeat(400)}`;
+    const full = { ...(await folder([choice(long)])), desk: [card(title, long)] };
+    const section = agentsSection(full);
+    expect(line(section)?.endsWith(`…" Answer: ${long}`)).toBe(true);
+    expect(line(section)?.length).toBeLessThan(500);
+    expect(section.split("\n").filter((l) => l === "<!-- upstairs:end -->")).toHaveLength(1);
+  });
+
+  it("makes a file from an older upstairs old once, and team apply settles it", async () => {
+    const root = await repo();
+    const full = { ...(await folder([choice()])), desk: [card("Ship the import this week?")] };
+    await writeFile(join(root, "upstairs/decisions.md"), renderDecisions(full.decisions));
+    await writeFile(join(root, "upstairs/desk.md"), renderDesk(full.desk));
+    const io = makeIo(root);
+    expect(await run(["team", "apply"], io)).toBe(0);
+    // What 0.1.3 wrote: the same file with the answer alone.
+    const path = join(root, AGENTS_FILE);
+    const now = await readFile(path, "utf8");
+    await writeFile(path, now.replace('"Ship the import this week?" Answer: ', ""));
+    const before = makeIo(root);
+    expect(await run(["doctor"], before)).toBe(1);
+    expect(before.stdout.concat(before.stderr).join("\n")).toContain(
+      copy.doctor.stale(AGENTS_FILE),
+    );
+    expect(await run(["team", "apply"], makeIo(root))).toBe(0);
+    expect(await readFile(path, "utf8")).toBe(now);
+    expect(await run(["doctor"], makeIo(root))).toBe(0);
+  });
+});
+
 describe("a choice in the terminal, signed out", () => {
   const CARD = `## G08 · 2026-11-08 · decision
 status: open
@@ -157,7 +227,16 @@ Options:
     expect(await run(["team", "apply"], io)).toBe(0);
     const agents = (): Promise<string> => readFile(join(root, AGENTS_FILE), "utf8");
     expect(await run(["desk", "choose", "G08", "1"], io)).toBe(0);
-    expect(await agents()).toContain("Freelancers first: they answer faster.");
+    expect(await agents()).toContain(
+      '"Whom do we write to first?" Answer: Freelancers first: they answer faster.',
+    );
+    // The files hold what they always held: the question stays on the card.
+    expect(
+      (await readFile(join(root, "upstairs/decisions.md"), "utf8")).split("\n## ").at(-1),
+    ).toBe(
+      "D3 · 2026-11-09 · founder\nsource: upstairs desk G08\n\nFreelancers first: they answer faster.\n",
+    );
+    expect(await readFile(path, "utf8")).toContain(CARD.replace("status: open", "status: done"));
     expect(await run(["doctor"], io)).toBe(0);
     expect(await run(["desk", "undo"], io)).toBe(0);
     expect(await agents()).not.toContain("Freelancers first: they answer faster.");

@@ -23,9 +23,12 @@ npx upstairs desk                          List the open cards on your desk.
 npx upstairs desk done <code>              Close a card.
 npx upstairs desk drop <code>              Drop a card, with --reason not-needed, wrong-approach, already-done or other.
 npx upstairs desk choose <code> <option>   Close a decision with your choice, recorded as your decision.
-npx upstairs desk undo                     Take back the last change of desk, parked, decide or done, once.
+npx upstairs desk undo                     Take back the last change of desk, parked, decide, done or week new, once.
 npx upstairs parked                        List your parked ideas.
 npx upstairs parked keep|drop|plan <id>    Keep an idea parked, drop it, or add it to this week's plan.
+npx upstairs week                          Show what got built this week against your plan.
+npx upstairs week --last                   Show the week before.
+npx upstairs week new                      Start a new week from what is open and your parked ideas.
 npx upstairs decide <id> --confirm         Confirm a decision an AI tool reported, such as D4.
 npx upstairs decide <id> --discard         Discard a decision an AI tool reported.
 npx upstairs decide --rule <file> '<text>' Record a rule from one of your files as your decision.
@@ -47,6 +50,10 @@ After `npx upstairs init`, ask your coding agent to run the `upstairs-interview`
 `skills check` reads a skill folder's text with fixed rules: no account, no network, no model, and it runs nothing. A danger is always refused. A caution needs your OK: `skills import <folder> --accept` is yours alone to run, and upstairs records it as your decision. `--agent <slug>` adds the skill to that agent.
 
 `desk` and `parked` work on your files alone. Each change waits for any assistant that is writing to `upstairs/`, and `desk undo` keeps the last change in `.upstairs/undo.json`, which is git-ignored. A decision closes only with your choice, or with a drop that records none. When this device is signed in, each change syncs with your Desk afterwards.
+
+`week` reads the commits of all branches on this computer and holds them against your plan. It writes nothing, sends nothing and fetches nothing. A commit counts for an item when its message names the item's id, such as `feat(P2): write the invoice PDF`. A match by words is a guess and says "looks like". An AI tool is named only when it logged the work in `upstairs/runs.md`. Without a plan, `week` asks for up to three goals and looks at the last 7 days.
+
+`week new` starts the week your plan is due for: the coming Monday from Friday on, this week when `plan.md` is older. It moves the open items along, asks which parked ideas go in, asks for the quarter goal and new priorities, shows the whole week and takes one yes for all of it. Nothing of the new week is written before that yes. A folder that syncs does so first, so the week starts from the plan on your Desk, and without a connection no week starts. The old plan stays as it was in `upstairs/weeks/<its Monday>.md`; these files never sync. `desk undo` takes the whole step back until it syncs with your Desk. It runs only in a terminal.
 
 What an AI tool saves is only reported until you say yes. A decision it saves never beats one you confirmed, and a plan item it finished stays open. `npx upstairs status` lists what waits, with the command for each. `decide <id>` and `done` run only in a terminal, show the whole text first and ask before they change anything. In a folder that has synced, `decide <id>` goes through your Desk: it syncs first, and without a sign-in or a network it changes nothing. A fresh git clone of such a folder has never synced on this computer, so sign in and run `npx upstairs sync` before you answer there. Signed out, `decide <id>` changes only the files, and the first sync can bring the question back.
 
